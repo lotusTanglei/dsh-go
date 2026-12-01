@@ -27,7 +27,7 @@ function harness() {
     call: async (path: string, input: any) => { calls.push({ path, input }); return record() }, openSystem: (tab: string) => events.push(tab), currentSessionAction: () => null,
   }
   for (const key of ['ImageDrafts', 'ImageBusy', 'ImageError', 'ImageViewer']) g[`set${key}`] = (v: any) => { g[key[0]!.toLowerCase() + key.slice(1)] = v; events.push([key, v]) }
-  for (const name of ['saveImageDraft', 'imageDraft', 'closeImageViewer', 'retireImageURLs', 'fenceImageScope', 'imageHash', 'inspectDraftPNG', 'validImageRecord', 'imageReference', 'addDraftImages', 'pasteDraftImages', 'readDraftImages', 'uploadDraftImage', 'openDraftOriginal', 'chooseImageTarget', 'changeDraftImage', 'selectDraftImage']) g[name] = closure(name, g)
+  for (const name of ['saveImageDraft', 'imageDraft', 'closeImageViewer', 'retireImageURLs', 'fenceImageScope', 'imageHash', 'inspectDraftPNG', 'validImageRecord', 'imageReference', 'addDraftImages', 'pasteDraftImages', 'readDraftImages', 'uploadDraftImage', 'openDraftOriginal', 'chooseImageTarget', 'changeDraftImage', 'selectDraftImage', 'removeLocalDraftImage', 'imageStatusName']) g[name] = closure(name, g)
   return { g, calls, events }
 }
 function staged(g: any, extra: any = {}) {
@@ -126,6 +126,24 @@ describe('independent image draft lifecycle UI', () => {
   it('removes local preview without Host work and removes Host references only after exact release receipt', async () => {
     const { g, calls } = harness(); staged(g); await g.changeDraftImage(uuid, 'release'); expect(g.imageDraft().items).toEqual([]); expect(calls).toEqual([])
     staged(g, { receipt: record(), status: 'staged' }); g.call = async () => ({ imageId: uuid, seq: 2, state: 'released', bytesRetained: true, thirdPartyErasureGuaranteed: false }); await g.changeDraftImage(uuid, 'release'); expect(g.imageDraft().items).toEqual([])
+  })
+  it('composer removal drops only the selected local image, keeps the text and focuses it without Host calls', () => {
+    const { g, calls, events } = harness(); const { row } = staged(g)
+    const second = { ...row, id: 'second', src: 'blob:second' }
+    const bound = { ...row, id: 'bound', status: 'bound', receipt: record({ state: 'bound' }) }
+    const unknown = { ...row, id: 'unknown', status: 'upload-unknown' }
+    g.saveImageDraft('epoch', { ...g.imageDraft(), items: [row, second, bound, unknown] })
+    const composer = { draft: 'Keep this draft', target: { id: 'same-recipient' } }
+    Object.assign(g, { draftEpochRef: { current: 'epoch' }, historyRef: { current: 'epoch' }, composerRef: { current: composer }, inputRef: { current: { disabled: false, focus: () => events.push('focus') } } })
+    g.removeLocalDraftImage(bound.id); g.removeLocalDraftImage(unknown.id)
+    g.draftEpochRef.current = 'older'; g.removeLocalDraftImage(row.id); g.draftEpochRef.current = 'epoch'
+    g.imageBusyRef.current = {}; g.removeLocalDraftImage(row.id); g.imageBusyRef.current = null
+    expect(g.imageDraft().items).toHaveLength(4)
+    g.removeLocalDraftImage(row.id)
+    expect(g.imageDraft().items).toEqual([second, bound, unknown])
+    expect([...g.imageRevokeQueue.current]).toEqual([row.src])
+    expect(g.composerRef.current).toBe(composer)
+    expect(events.at(-1)).toBe('focus'); expect(calls).toEqual([])
   })
   it('renders only thumbnails or the selected detail and always discloses blocked capabilities', () => {
     const { g } = harness(); staged(g); Object.assign(g, { h, button, React: { Fragment: 'fragment' }, imageBusy: '', imageError: '', imageViewer: null, imageDrafts: g.imageDraftsRef.current })

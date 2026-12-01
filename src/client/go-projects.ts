@@ -40,6 +40,18 @@ export function createGoProjects(React: any, request: (path: string, body: any, 
   const objective = (row: any) => row?.evidence === 'structured' && typeof row.objective === 'string' && !!row.objective.trim()
   const button = (label: string, onClick: any, disabled = false, extra: any = {}) => h('button', { type: 'button', className: 'saw-btn', disabled, onClick, ...extra }, tr(label))
   const fact = (label: string, value: any) => h('div', { className: 'saw-work-fact' }, h('h4', null, tr(label)), h('p', null, text(value)))
+  const validatePage = (data: any, prior: any, more: boolean) => {
+    if (!data || !['ready', 'partial'].includes(data.state) || !hash(data.revision) || !count(data.sampledAt) || !Array.isArray(data.items) || data.items.length > 20 || !count(data.total) || typeof data.hasMore !== 'boolean' || data.hasMore && (!cursorValid(data.next) || more && data.next === prior?.next) || !data.hasMore && data.next !== undefined) throw new Error('invalid')
+    if (more && (!prior || data.revision !== prior.revision || data.total !== prior.total)) throw new Error('changed')
+  }
+  const readCatalog = async (epoch: string, signal: AbortSignal, prior: any = null) => {
+    const data = await request('session-work', { action: 'projects', epoch, limit: 20, ...(prior ? { cursor: prior.next } : {}) }, signal)
+    validatePage(data, prior, !!prior)
+    if (data.items.some((row: any) => !scopeProjectKey(row) || typeof row.excluded !== 'boolean' || !count(row.sessionTotal) || !count(row.includedTotal) || row.includedTotal > row.sessionTotal || row.kind === 'project' && typeof row.name !== 'string') || new Set(data.items.map(scopeProjectKey)).size !== data.items.length) throw new Error('invalid')
+    const items = [...array(prior?.items), ...data.items]
+    if (new Set(items.map(scopeProjectKey)).size !== items.length || items.length > data.total || data.hasMore && (!data.items.length || items.length >= data.total) || !data.hasMore && items.length !== data.total) throw new Error('invalid')
+    return { ...data, items }
+  }
   const initial = () => ({ catalog: null as any, page: null as any, busy: null as any, attempted: null as any, error: '', stale: false, sequence: 0 })
   function Projects(props: { epoch: string; active: boolean; scopeRevision?: string; projectKey?: string; sessionId?: string; tab?: string; onNavigate: (view: { projectKey?: string; sessionId?: string; tab?: string }) => void; onInspectTarget?: (row: any, revision: string) => void }) {
     const [, repaint] = React.useState(0)
@@ -69,23 +81,14 @@ export function createGoProjects(React: any, request: (path: string, body: any, 
       catch (error: any) { if (valid()) change(() => { if (error?.status === 409 || error?.message === 'changed') failClosed('Changed'); else if (error?.message === 'invalid') failClosed('Invalid'); else s.error = tr('Failed') }) }
       finally { if (s.busy === op) { s.busy = null; if (current()) repaint((v: number) => v + 1) } }
     }
-    const validatePage = (data: any, prior: any, more: boolean) => {
-      if (!data || !['ready', 'partial'].includes(data.state) || !hash(data.revision) || !count(data.sampledAt) || !Array.isArray(data.items) || data.items.length > 20 || !count(data.total) || typeof data.hasMore !== 'boolean' || data.hasMore && (!cursorValid(data.next) || more && data.next === prior?.next) || !data.hasMore && data.next !== undefined) throw new Error('invalid')
-      if (more && (!prior || data.revision !== prior.revision || data.total !== prior.total)) throw new Error('changed')
-    }
     const readProjects = (more = false) => {
       const old = s.catalog, cursor = more ? old?.next : undefined
       if (!current() || s.busy || more && (!old?.hasMore || !cursorValid(cursor))) return
       // A full refresh invalidates facts before the network boundary, not on its reply.
       if (!more) { s.catalog = null; s.page = null; s.attempted = null; s.stale = false; s.sequence++; repaint((v: number) => v + 1) }
       return run('projects', async (signal, valid) => {
-        const data = await request('session-work', { action: 'projects', epoch, limit: 20, ...(cursor ? { cursor } : {}) }, signal)
-        if (!valid()) return
-        validatePage(data, old, more)
-        if (data.items.some((row: any) => !scopeProjectKey(row) || typeof row.excluded !== 'boolean' || !count(row.sessionTotal) || !count(row.includedTotal) || row.includedTotal > row.sessionTotal || row.kind === 'project' && typeof row.name !== 'string') || new Set(data.items.map(scopeProjectKey)).size !== data.items.length) throw new Error('invalid')
-        const prior = more ? old.items : []
-        if (data.items.some((row: any) => prior.some((other: any) => scopeProjectKey(other) === scopeProjectKey(row))) || prior.length + data.items.length > data.total || data.hasMore && (!data.items.length || prior.length + data.items.length >= data.total) || !data.hasMore && prior.length + data.items.length !== data.total) throw new Error('invalid')
-        change(() => { s.catalog = { ...data, items: [...prior, ...data.items] }; s.stale = false })
+        const data = await readCatalog(epoch, signal, more ? old : null)
+        if (valid()) change(() => { s.catalog = data; s.stale = false })
       })
     }
     const selectedProject = () => array(s.catalog?.items).find(row => scopeProjectKey(row) === projectKey)
@@ -144,5 +147,5 @@ export function createGoProjects(React: any, request: (path: string, body: any, 
     }
     return h('section', { className: 'saw-section saw-projects', 'aria-busy': busy, onKeyDown: (event: any) => { if (event.key === 'Escape' && (projectKey || sessionId) && current()) { event.preventDefault(); event.stopPropagation(); navigate(sessionId && projectKey ? { projectKey, tab: 'work' } : {}) } } }, header, busy && h('p', { role: 'status' }, tr('Loading')), s.error && h('p', { role: 'alert' }, s.error), (s.catalog?.state === 'partial' || s.page?.state === 'partial') && h('p', { role: 'note' }, tr('Partial')), body)
   }
-  return { Projects }
+  return { Projects, readCatalog, projectName, scopeProjectKey }
 }

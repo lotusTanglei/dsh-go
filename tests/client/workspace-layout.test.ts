@@ -46,19 +46,18 @@ const container = (width: number, name = '') => {
 }
 
 describe('workspace redesign source layout contracts (not visual acceptance)', () => {
-  it('uses a fixed sidebar and main topbar with breadcrumbs, global chat and visible safety disclosures', () => {
+  it('uses a left menu, main topbar, separate rail and visible safety disclosures', () => {
     const frame = element('saw-frame'), shell = element('saw'), sidebar = element('saw-sidebar')
     const main = element('saw-main'), header = element('saw-top'), body = element('saw-main-body')
     expect(contains(frame, shell)).toBe(true)
-    for (const child of [sidebar, main]) expect(contains(shell, child)).toBe(true)
+    for (const child of [sidebar, main, element('saw-rail'), element('saw-drawer')]) expect(contains(shell, child)).toBe(true)
     expect(contains(sidebar, element('saw-brand'))).toBe(true)
-    expect(contains(sidebar, element('saw-project-index'))).toBe(true)
-    expect(contains(sidebar, element('saw-sidebar-bottom'))).toBe(true)
+    expect(contains(main, element('saw-rail'))).toBe(false)
     expect(calls(sidebar, 'primaryNavigation')).toHaveLength(1)
     for (const child of [header, body]) expect(contains(main, child)).toBe(true)
     for (const name of ['saw-breadcrumbs', 'saw-top-actions']) expect(contains(header, element(name))).toBe(true)
     expect(header.getText(tree)).toContain("className: 'saw-btn saw-menu-toggle'")
-    expect(header.getText(tree)).toContain("'aria-controls': 'saw-navigation'")
+    expect(header.getText(tree)).toContain("'aria-controls': 'saw-drawer'")
     expect(header.getText(tree)).toContain("navigatePrimary('chat')")
     expect(header.getText(tree)).toContain("error ? tr('Disconnected') : workspace ? tr('Connected') : tr('Connecting')")
     const boundary = element('saw-boundary')
@@ -130,21 +129,27 @@ describe('workspace redesign source layout contracts (not visual acceptance)', (
   })
 
   it('bounds current view scrolling while keeping chat and system mounted but hidden when inactive', () => {
-    expect(rule('.saw-frame', baseCss)).toContain('container-type:inline-size')
-    for (const seam of ['display:grid', 'grid-template-columns:214px minmax(0,1fr)', 'grid-template-rows:minmax(0,1fr)', 'overflow:hidden']) expect(rule('.saw', baseCss)).toContain(seam)
+    expect(rule('.saw-frame', baseCss)).toContain('container:saw-frame / inline-size')
+    for (const seam of ['display:grid', 'grid-template-columns:148px minmax(0,1fr) 310px', 'grid-template-rows:minmax(0,1fr)', 'overflow:hidden']) expect(rule('.saw', baseCss)).toContain(seam)
     for (const selector of ['.saw-main', '.saw-main-body']) {
-      expect(rule(selector, baseCss)).toContain('display:flex')
-      expect(rule(selector, baseCss)).toContain('min-height:0')
+      const sizingRules = rule(selector, baseCss) + (selector === '.saw-main' ? rule('.saw-sidebar', baseCss) : '')
+      expect(sizingRules).toContain('display:flex')
+      expect(sizingRules).toContain('min-height:0')
     }
     expect(rule('.saw-main-body', baseCss)).toContain('flex:1')
     expect(rule('.saw-workspace')).toContain('display:flex')
     expect(rule('.saw-workspace')).not.toContain('grid-template-columns')
-    for (const seam of ['width:100%', 'flex:1', 'max-width:930px']) expect(rule('.saw-chat')).toContain(seam)
+    for (const seam of ['width:100%', 'flex:1', 'min-height:0']) expect(rule('.saw-chat')).toContain(seam)
     for (const selector of ['.saw-view-scroll', '.saw-work-scroll', '.saw-messages', '.saw-system-scroll', '.saw-detail-scroll']) {
       expect(rule(selector), selector).toContain('overflow:auto')
       expect(rule(selector), selector).toContain('min-height:0')
     }
-    expect(rule('.saw-composer')).toContain('overflow:auto')
+    expect(contains(element('saw-main-body'), element('saw-composer'))).toBe(true)
+    expect(contains(element('saw-chat'), element('saw-composer'))).toBe(false)
+    expect(contains(element('saw-composer'), element('saw-compose-support'))).toBe(true)
+    expect(contains(element('saw-compose-support'), element('saw-compose-footer'))).toBe(false)
+    expect(rule('.saw-compose-support')).toContain('overflow:auto')
+    expect(rule('.saw-composer')).not.toMatch(/position:(fixed|absolute)/)
     expect(rule('.saw-system')).toContain('position:relative')
     expect(rule('.saw-system')).not.toContain('position:absolute')
     expect(rule('.saw [hidden]')).toContain('display:none!important')
@@ -163,22 +168,18 @@ describe('workspace redesign source layout contracts (not visual acceptance)', (
     expect(rule('.saw-primary-nav', baseCss)).toContain('display:flex')
     expect(rule('.saw-primary-nav', baseCss)).toContain('flex-direction:column')
     const navigation = initial('primaryNavigation')
-    const entries = nodes(navigation).filter(ts.isArrayLiteralExpression).find(node => node.elements.length === 5 && node.elements.every(ts.isArrayLiteralExpression))
-    expect(entries).toBeDefined()
-    expect(entries!.elements.map(node => (node as ts.ArrayLiteralExpression).elements[0]!.getText(tree))).toEqual(["'overview'", "'projects'", "'decisions-home'", "'chat'", "'settings'"])
-    expect(navigation.getText(tree)).toContain("'aria-label': tr(label!)")
-    expect(prop(element('saw-mobile-tabs'), 'aria-label')?.getText(tree)).toBe("tr('WorkspaceView')")
+    expect(calls(navigation, 'navButton').map(node => node.arguments[0]!.getText(tree))).toEqual(["'chat'", "'overview'", "'board'", "'decisions-home'", "'projects'", "'settings'"])
+    expect(contains(element('saw-nav-settings'), calls(navigation, 'navButton').at(-1)!)).toBe(true)
+    expect(prop(element('saw-primary-nav'), 'aria-label')?.getText(tree)).toBe("tr('WorkspaceView')")
     expect(rule('.saw-workspace[data-mobile-tab=board] .saw-chat')).toContain('display:none')
     expect(rule('.saw-workspace[data-mobile-tab=chat] .saw-board-region')).toContain('display:none')
-    for (const [width, columns] of [[1050, '180px minmax(0,1fr)'], [820, '70px minmax(0,1fr)'], [620, 'minmax(0,1fr)']] as const) expect(rule('.saw', container(width, 'saw-frame'))).toContain(`grid-template-columns:${columns}`)
-    expect(rule('.saw-workspace', container(1050))).not.toContain('grid-template-columns')
-    expect(rule('.saw-columns', container(820))).toContain('grid-template-columns:repeat(2,minmax(0,1fr))')
-    expect(rule('.saw-columns', container(440))).toMatch(/grid-template-columns:(?:minmax\(0,1fr\)|1fr)/)
-    const mobile = container(620)
-    expect(rule('.saw-sidebar', mobile)).toContain('display:none')
-    expect(rule('.saw[data-menu-open=true] .saw-sidebar', mobile)).toContain('display:flex')
-    expect(rule('.saw[data-menu-open=true] .saw-menu-backdrop', mobile)).toContain('display:block')
-    expect(prop(element('saw'), 'data-menu-open')?.getText(tree)).toBe('menuOpen')
+    for (const [width, columns] of [[1120, '128px minmax(0,1fr) 260px'], [950, '148px minmax(0,1fr)'], [690, 'minmax(0,1fr)']] as const) expect(rule('.saw', container(width, 'saw-frame'))).toContain(`grid-template-columns:${columns}`)
+    expect(rule('.saw-columns', container(750, 'saw-main'))).toContain('grid-template-columns:repeat(2,minmax(0,1fr))')
+    expect(rule('.saw-columns', container(440, 'saw-main'))).toContain('grid-template-columns:minmax(0,1fr)')
+    expect(rule('.saw>.saw-sidebar', container(690, 'saw-frame'))).toContain('display:none')
+    expect(rule('.saw>.saw-rail', container(950, 'saw-frame'))).toContain('display:none')
+    expect(element('saw-drawer').arguments[0]!.getText(tree)).toBe("'dialog'")
+    expect(source).toContain('dialog.showModal()')
     expect(source).toContain("'data-mobile-tab': mobileTab")
   })
 
@@ -187,9 +188,9 @@ describe('workspace redesign source layout contracts (not visual acceptance)', (
     expect(prop(inbox, 'data-selected')?.getText(tree)).toBe('!!selected')
     expect(contains(inbox, element('saw-inbox-list'))).toBe(true)
     expect(contains(inbox, detail)).toBe(true)
-    expect(initial('inboxView').getText(tree)).toContain('choices.find(row => row.id === inboxSelection)')
-    expect(detail.getText(tree)).toContain("setInboxSelection('')")
-    const mobile = container(620)
+    expect(initial('inboxView').getText(tree)).toContain('choices.find(row => row.id === viewRoute.id)')
+    expect(detail.getText(tree)).toContain("syncViewRoute({ view: 'decisions-home' })")
+    const mobile = container(620, 'saw-main')
     expect(rule('.saw-inbox-layout', mobile)).toContain('grid-template-columns:minmax(0,1fr)')
     expect(rule('.saw-inbox-layout[data-selected=true]>.saw-inbox-list', mobile)).toContain('display:none')
     expect(rule('.saw-inbox-list', mobile)).not.toContain('display:none')
@@ -210,7 +211,7 @@ describe('workspace redesign source layout contracts (not visual acceptance)', (
     expect(contains(detail, element('saw-detail-scroll'))).toBe(true)
     expect(contains(detail, element('saw-detail-tabs', detail))).toBe(true)
     expect(detail.getText(tree)).toContain("e.key === 'Escape' && !confirmation")
-    expect(prop(element('saw-composer'), 'inert')?.getText(tree)).toBe('planReview || replyOpen ? true : undefined')
+    expect(prop(element('saw-composer'), 'inert')?.getText(tree)).toContain('&& (planReview || replyOpen) ? true : undefined')
     expect(prop(element('saw-messages'), 'inert')?.getText(tree)).toBe('planReview || replyOpen ? true : undefined')
     expect(initial('openTaskRecord').getText(tree)).toContain("setMobileTab('board')")
     expect(initial('supplement').getText(tree)).toContain("navigatePrimary('chat')")
@@ -221,21 +222,24 @@ describe('workspace redesign source layout contracts (not visual acceptance)', (
     for (const seam of ["mobileTab === 'chat'", '!system', '!collapsed', '!planReview', '!replyOpen', '!inputRef.current.disabled', 'inputRef.current.focus()']) expect(focusEffect!.getText(tree)).toContain(seam)
   })
 
-  it('does not submit during Chinese composition or Shift+Enter and submits only plain Enter', () => {
+  it('only submits plain Enter for text, not IME, Shift+Enter, or an image draft', () => {
     const input = all.filter(ts.isCallExpression).filter(node => node.arguments[0]?.getText(tree) === "'textarea'" && prop(node, 'id')?.getText(tree) === "'saw-draft'")
     expect(input).toHaveLength(1)
     const callback = prop(input[0]!, 'onKeyDown')!
     const js = ts.transpileModule(`const handler = ${callback.getText(tree)}; handler`, { compilerOptions: { target: ts.ScriptTarget.ES2023 } }).outputText
-    const invoke = new Function('submit', `${js.replace(/handler;\s*$/, 'return handler;')}`) as (submit: () => void) => (event: any) => void
+    const invoke = new Function('submit', 'imageFlow', `${js.replace(/handler;\s*$/, 'return handler;')}`) as (submit: () => void, imageFlow: boolean) => (event: any) => void
     let sent = 0, prevented = 0
-    const handle = invoke(() => { sent++ })
+    const handle = invoke(() => { sent++ }, false)
     for (const event of [{ key: 'a' }, { key: 'Enter', shiftKey: true }, { key: 'Enter', isComposing: true }, { key: 'Enter', nativeEvent: { isComposing: true } }, { key: 'Enter', keyCode: 229 }, { key: 'Enter', nativeEvent: { keyCode: 229 } }]) handle({ ...event, preventDefault: () => { prevented++ } })
     expect(sent).toBe(0)
     expect(prevented).toBe(0)
     handle({ key: 'Enter', preventDefault: () => { prevented++ } })
     expect(sent).toBe(1)
     expect(prevented).toBe(1)
-    expect(prop(input[0]!, 'aria-describedby')?.getText(tree)).toBe("'saw-input-help'")
+    invoke(() => { sent++ }, true)({ key: 'Enter', preventDefault: () => { prevented++ } })
+    expect(sent).toBe(1)
+    expect(prevented).toBe(2)
+    expect(prop(input[0]!, 'aria-describedby')?.getText(tree)).toBe("imageFlow ? 'saw-compose-image-help' : 'saw-input-help'")
   })
 
   it('retains explicit scope, review navigation and native approval confirmation', () => {

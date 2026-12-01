@@ -4,6 +4,55 @@ import { createGoDecisions } from './go-decisions.js'
 import { createGoProjects } from './go-projects.js'
 
 /** Serialized by the client builder. Every runtime helper is local or explicitly supplied. */
+/**
+ * Safe Markdown subset for durable coordinator replies: bold, inline code,
+ * fenced code and flat bullet/numbered lists. Nothing is ever parsed as HTML;
+ * every literal character stays a text node and unknown syntax stays verbatim.
+ */
+function markdownView(h: any, text: string): any[] {
+  const inline = (value: string): any[] => {
+    const parts: any[] = []
+    const token = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g
+    let cursor = 0
+    let match: RegExpExecArray | null
+    while ((match = token.exec(value))) {
+      if (match.index > cursor) parts.push(value.slice(cursor, match.index))
+      const raw = match[0]
+      parts.push(raw.startsWith('**') ? h('strong', null, raw.slice(2, -2)) : h('code', null, raw.slice(1, -1)))
+      cursor = match.index + raw.length
+    }
+    if (cursor < value.length) parts.push(value.slice(cursor))
+    return parts
+  }
+  const bullet = /^\s*[-*]\s+/
+  const numbered = /^\s*\d+\.\s+/
+  const blocks: any[] = []
+  const lines = text.split('\n')
+  for (let index = 0; index < lines.length;) {
+    const line = lines[index] ?? ''
+    if (line.startsWith('```')) {
+      const code: string[] = []
+      index++
+      while (index < lines.length && !(lines[index] ?? '').startsWith('```')) { code.push(lines[index] ?? ''); index++ }
+      index++
+      blocks.push(h('pre', { className: 'saw-pre' }, h('code', null, code.join('\n'))))
+      continue
+    }
+    if (bullet.test(line) || numbered.test(line)) {
+      const pattern = bullet.test(line) ? bullet : numbered
+      const items: any[] = []
+      while (index < lines.length && pattern.test(lines[index] ?? '')) { items.push(h('li', null, ...inline((lines[index] ?? '').replace(pattern, '')))); index++ }
+      blocks.push(pattern === bullet ? h('ul', null, ...items) : h('ol', null, ...items))
+      continue
+    }
+    if (!line.trim()) { index++; continue }
+    const paragraph: string[] = []
+    while (index < lines.length && (lines[index] ?? '').trim() && !(lines[index] ?? '').startsWith('```') && !bullet.test(lines[index] ?? '') && !numbered.test(lines[index] ?? '')) { paragraph.push(lines[index] ?? ''); index++ }
+    blocks.push(h('p', null, ...paragraph.flatMap(part => inline(part))))
+  }
+  return blocks
+}
+
 export function createWorkspacePage(React: any, request: (path: string, body?: any, signal?: any) => Promise<any>, t: any, css: string, deskState = deriveDeskState, settingsFactory = createGoSettings, decisionsFactory = createGoDecisions, projectsFactory = createGoProjects) {
   const h = React.createElement
   const goSettings = settingsFactory(React, request, t), goDecisions = decisionsFactory(React, request, t), goProjects = projectsFactory(React, request, t)
@@ -15,7 +64,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
   const routeId = (value: any) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,199}$/.test(value) && !value.includes('://')
   const routeSystem = ['settings', 'scope', 'stage-models', 'settings-runtime', 'health', 'locate', 'images', 'decisions']
   const parseViewRoute = (hash: string) => {
-    const fallback = { view: 'overview' }
+    const fallback = { view: 'chat' }
     if (typeof hash !== 'string' || !hash.startsWith('#go/') || hash.length > 1800) return fallback
     try {
       const [path, query = ''] = hash.slice(4).split('?'), params = new URLSearchParams(query), view = path === 'inbox' ? 'decisions-home' : path === 'works' ? 'board' : path
@@ -23,6 +72,8 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       if (!['overview', 'projects', 'chat', 'decisions-home', 'board', 'ticket', ...routeSystem].includes(view!)) return fallback
       const id = params.get('id'), projectKey = params.get('project'), sessionId = params.get('session'), tab = params.get('tab')
       if (view === 'ticket') return id && routeId(id) ? { view, id, tab: ['overview', 'timeline', 'approvals', 'results'].includes(tab || '') ? tab! : 'overview' } : fallback
+      if (view === 'decisions-home' && id && /^(plan|approval|session):/.test(id) && routeId(id.slice(id.indexOf(':') + 1))) return { view, id }
+      if (view === 'decisions' && id && routeId(id)) return { view, id }
       if (view === 'projects') {
         const projectValid = !!projectKey && (['unassigned', 'unknown'].includes(projectKey) || projectKey.startsWith('project:') && routeId(projectKey.slice(8)))
         if (projectKey && !projectValid || sessionId && (!projectValid || !routeId(sessionId))) return fallback
@@ -34,7 +85,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
   const viewRouteHash = (route: any) => {
     const view = route.view === 'decisions-home' ? 'inbox' : route.view === 'board' ? 'works' : route.view
     const params = new URLSearchParams()
-    if (route.view === 'ticket' && routeId(route.id)) params.set('id', route.id)
+    if (routeId(route.id) && ['ticket', 'decisions-home', 'decisions'].includes(route.view)) params.set('id', route.id)
     if (route.view === 'projects' && route.projectKey) { params.set('project', route.projectKey); if (route.sessionId) params.set('session', route.sessionId) }
     if (route.tab) params.set('tab', route.tab)
     return `#go/${view}${params.size ? `?${params}` : ''}`
@@ -124,12 +175,16 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const [composer, setComposer] = React.useState(blankComposer())
     const [historyEpoch, setHistoryEpoch] = React.useState('')
     const [draftEpoch, setDraftEpoch] = React.useState('')
-    const [mobileTab, setMobileTab] = React.useState('overview')
-    const [viewRoute, setViewRoute] = React.useState({ view: 'overview' } as any)
-    const [menuOpen, setMenuOpen] = React.useState(false)
-    const [inboxSelection, setInboxSelection] = React.useState('')
+    const [mobileTab, setMobileTab] = React.useState('chat')
+    const [viewRoute, setViewRoute] = React.useState({ view: 'chat' } as any)
+    const [drawer, setDrawer] = React.useState('')
+    const [railGroups, setRailGroups] = React.useState({ work: false, decisions: true, projects: false })
+    const [railCatalog, setRailCatalog] = React.useState(null as any)
+    const frameRef = React.useRef(null as HTMLElement | null)
+    const drawerRef = React.useRef(null as HTMLDialogElement | null)
+    const drawerOpener = React.useRef(null as HTMLElement | null)
     const inboxBusy = React.useRef(false)
-    const viewRouteRef = React.useRef({ view: 'overview' } as any)
+    const viewRouteRef = React.useRef({ view: 'chat' } as any)
     const routeHandler = React.useRef(null as null | ((route: any) => void))
     const routeWriting = React.useRef(false)
     const navigationGeneration = React.useRef(0)
@@ -166,8 +221,8 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const [detailError, setDetailError] = React.useState('')
     const [system, setSystem] = React.useState('')
     const [goPanels, setGoPanels] = React.useState({} as Record<string, boolean>)
-    const [decisionLocation, setDecisionLocation] = React.useState(null as any)
-    const decisionLocationEpoch = React.useRef('')
+    const [decisionLocations, setDecisionLocations] = React.useState({} as Record<string, any>)
+    const selectedDecisionRef = React.useRef(null as HTMLElement | null)
     const [systemData, setSystemData] = React.useState({} as any)
     const [systemError, setSystemError] = React.useState('')
     const [sessionWorkPages, setSessionWorkPages] = React.useState({} as any)
@@ -176,6 +231,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const [excludedOpen, setExcludedOpen] = React.useState(false)
     const sessionWorkPagesRef = React.useRef({} as any)
     const sessionWorkGeneration = React.useRef(0)
+    const revokedScopeRevision = React.useRef(null as string | null)
     const sessionWorkBusyRef = React.useRef(false)
     const excludedOpenRef = React.useRef(false)
     // Management scope is deliberately independent of the conversation composer.
@@ -389,28 +445,39 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       } catch (e: any) { if (alive.current && detailIdRef.current === id) setDetailError(messageOf(e)) }
       finally { detailBusy.current = false }
     }
+    const approvalsBusy = React.useRef(false)
+    const [approvalError, setApprovalError] = React.useState(false)
+    const readInboxApprovals = async (more = false) => {
+      const epoch = epochRef.current, old = systemDataRef.current['decisions-home']
+      if (!epoch || approvalsBusy.current || more && !old?.next) return
+      approvalsBusy.current = true
+      try {
+        const requestPage = (cursor?: string, limit = 20) => call('approvals', { state: 'pending', limit, ...(cursor ? { cursor } : {}) })
+        let data = await requestPage(more ? old.next : undefined)
+        let items = more ? [...array(old.items), ...array(data.items)] : array(data.items)
+        while (!more && data.next && items.length < approvalsLoaded.current) {
+          const page = await requestPage(data.next, Math.min(100, approvalsLoaded.current - items.length))
+          if (page.next === data.next || !array(page.items).length) break
+          items = [...items, ...page.items]; data = page
+        }
+        if (!alive.current || epochRef.current !== epoch) return
+        items = [...new Map(items.map(row => [row.id, row])).values()]
+        if (more) approvalsLoaded.current = items.length
+        systemDataRef.current = { ...systemDataRef.current, 'decisions-home': { ...data, items } }; setSystemData(systemDataRef.current); setApprovalError(false)
+      } catch { if (alive.current && epochRef.current === epoch) setApprovalError(true) }
+      finally { approvalsBusy.current = false }
+    }
     const readSystem = async (more = false) => {
       const tab = systemRef.current, epoch = epochRef.current
+      if (tab === 'decisions-home') return readInboxApprovals(more)
       if (['images', 'stage-models', 'decisions'].includes(tab)) return
       if (!tab || tab === 'scope' || tab === 'locate' || systemBusy.current) return
       systemBusy.current = true
-      const route = tab === 'settings' || tab === 'settings-runtime' ? 'settings' : tab === 'todo' || tab === 'decisions-home' ? 'approvals' : 'health'
+      const route = tab === 'settings' || tab === 'settings-runtime' ? 'settings' : 'health'
       try {
-        const old = systemDataRef.current[tab]
-        let data = await call(route, tab === 'todo' || tab === 'decisions-home' ? { state: 'pending', limit: 20, ...(more && old?.next ? { cursor: old.next } : {}) } : {})
-        if (tab === 'todo' || tab === 'decisions-home') {
-          let items = more ? merge(array(old?.items), array(data.items), (a, b) => String(a.id).localeCompare(String(b.id))) : array(data.items)
-          while (!more && data.next && items.length < approvalsLoaded.current) {
-            const page = await call('approvals', { state: 'pending', limit: Math.min(100, approvalsLoaded.current - items.length), cursor: data.next })
-            if (page.next === data.next) break
-            items = merge(items, array(page.items), (a, b) => String(a.id).localeCompare(String(b.id))); data = page
-          }
-          data = { ...data, items }
-          if (more) approvalsLoaded.current = items.length
-        }
+        const data = await call(route)
         if (!alive.current || epochRef.current !== epoch || systemRef.current !== tab) return
-        systemDataRef.current = { ...systemDataRef.current, [tab]: data }
-        setSystemData(systemDataRef.current); setSystemError('')
+        systemDataRef.current = { ...systemDataRef.current, [tab]: data }; setSystemData(systemDataRef.current); setSystemError('')
       } catch (e: any) { if (alive.current && epochRef.current === epoch && systemRef.current === tab) { setSystemError(e?.status === 409 ? tr('DecisionConflict') : messageOf(e)); if (e?.status === 409) poke.current() } }
       finally { systemBusy.current = false }
     }
@@ -447,6 +514,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         if (alive.current && epochRef.current === epoch) setSessionWorkError(tr(e?.status === 409 ? 'SessionWorkChanged' : 'SessionWorkSaveFailed'))
       } finally { sessionWorkBusyRef.current = false; if (alive.current) setSessionWorkBusy('') }
       if (saved && alive.current && epochRef.current === epoch) {
+        revokedScopeRevision.current = typeof revision === 'string' ? revision : null
         await readSessionWork('included')
         if (excludedOpenRef.current) await readSessionWork('excluded')
       }
@@ -542,7 +610,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         scopeMutationRef.current = { ...mutation, status: 'confirmed', receiptRevision: receipt.revision }; setScopeMutation(scopeMutationRef.current)
         // A confirmed policy change revokes cached/read-in-flight session-work pages across navigation,
         // but an old epoch receipt must never invalidate the new epoch's cache.
-        if (epochRef.current === epoch) { sessionWorkGeneration.current++; sessionWorkPagesRef.current = {}; setSessionWorkPages({}); poke.current() }
+        if (epochRef.current === epoch) { revokedScopeRevision.current = revision; sessionWorkGeneration.current++; sessionWorkPagesRef.current = {}; setSessionWorkPages({}); setDecisionLocations({}); resetLocate(); poke.current() }
         if (!sameView()) return
         savedRevision = receipt.revision; setScopeReceipt({ kind, id, included, revision: receipt.revision }); setNotice(tr(included ? kind === 'project' ? 'ScopeRestored' : 'ScopeSessionRestored' : 'ScopeExcluded'))
         // Drop content only after the exact receipt. Never replay uncertain mutations.
@@ -826,11 +894,11 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       } catch { if (alive.current && imageGeneration.current === generation) { retireImageURLs([row.src]); const current = imageDraftsRef.current[draft.epoch]; saveImageDraft(draft.epoch, { ...current, items: current.items.map((entry: any) => entry.id === id ? { ...entry, src: '', payload: null, originalVerified: false, stale: true } : entry) }); setImageError(tr('ImageOriginalFailed')) } }
       finally { if (imageBusyRef.current === operation) { imageBusyRef.current = null; if (alive.current) setImageBusy('') } }
     }
-    const chooseImageTarget = () => {
+    const chooseImageTarget = (inline = false) => {
       const current = currentSessionAction()
       if (!current) return
       const draft = imageDraft(true); if (!draft) return
-      saveImageDraft(draft.epoch, { ...draft, target: { ...current.target, project: { ...current.target.project } }, targetTitle: current.title }); openSystem('images')
+      saveImageDraft(draft.epoch, { ...draft, target: { ...current.target, project: { ...current.target.project } }, targetTitle: current.title }); if (inline !== true) openSystem('images')
     }
     const changeDraftImage = async (id: string, action: string) => {
       const draft = imageDraft(), row = array(draft?.items).find(entry => entry.id === id)
@@ -863,6 +931,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         if (inFlight) { again = true; return }
         clearTimeout(timer); inFlight = true
         try {
+          const startedScopeGeneration = sessionWorkGeneration.current
           const data = await call('workspace')
           let planCursor = data.admissionsNext
           const plans = array(data.admissions)
@@ -875,16 +944,17 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
             plans.push(...array(page.admissions)); planCursor = page.admissionsNext
           }
           data.admissions = [...new Map(plans.map(plan => [plan.planId, plan])).values()]
-          if (!alive.current) return
+          if (!alive.current || startedScopeGeneration !== sessionWorkGeneration.current) return
           const epoch = typeof data.epoch === 'string' ? data.epoch : ''
           if (!epoch) throw new Error('invalid_workspace')
           if (epoch !== epochRef.current) {
             const prior = epochRef.current
+            revokedScopeRevision.current = null
             sendController.current?.abort()
             sendController.current = null
             epochRef.current = epoch
             sessionWorkGeneration.current++; sessionWorkPagesRef.current = {}; setSessionWorkPages({}); setSessionWorkError(''); excludedOpenRef.current = false; setExcludedOpen(false)
-            resetScope(); resetLocate(); setInboxSelection(''); systemDataRef.current = {}; setSystemData({}); decisionLocationEpoch.current = ''; setDecisionLocation(null)
+            resetScope(); resetLocate(); systemDataRef.current = {}; setSystemData({}); setApprovalError(false); approvalsLoaded.current = 20; setDecisionLocations({})
             const composerEpoch = prior || epoch
             const nextComposer = composerCache.current[composerEpoch] || readComposer(composerEpoch)
             composerCache.current[composerEpoch] = nextComposer; composerRef.current = nextComposer; setComposer(nextComposer)
@@ -893,7 +963,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
             if (prior) { setNotice(tr('EpochChanged')); dialogRef.current?.close(); setConfirmation(null) }
           }
           if (workspaceRef.current?.epoch === epoch && workspaceRef.current?.sessionWork?.revision !== data.sessionWork?.revision) {
-            sessionWorkGeneration.current++; sessionWorkPagesRef.current = {}; setSessionWorkPages({}); setInboxSelection(''); decisionLocationEpoch.current = ''; setDecisionLocation(null)
+            sessionWorkGeneration.current++; sessionWorkPagesRef.current = {}; setSessionWorkPages({}); setDecisionLocations({})
             resetScope(); resetLocate()
           }
           fenceImageScope(data.sessionWork?.revision, epoch)
@@ -903,6 +973,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           await readBoard()
           await readDetail(detailIdRef.current)
           await readSystem()
+          if (systemRef.current !== 'decisions-home') await readInboxApprovals()
           if (!alive.current) return
           setLastSync(Date.now()); failures = 0
         } catch (e: any) { if (alive.current) { setError(messageOf(e)); failures++ } }
@@ -1059,37 +1130,50 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       loaded.current = { pending: 20, running: 20, waiting: 20, ended: 20 }
       setBoardError(tr('FilterRefreshing')); poke.current()
     }
+    const openDrawer = (kind: string, event: any) => { drawerOpener.current = event.currentTarget; setDrawer(kind) }
+    const closeDrawer = () => { if (drawerRef.current?.open) drawerRef.current.close(); setDrawer('') }
+    React.useLayoutEffect(() => {
+      const dialog = drawerRef.current, frame = frameRef.current
+      if (!drawer || !dialog || !frame) return
+      dialog.showModal()
+      const observer = new ResizeObserver(() => {
+        if (!drawerOpener.current?.getClientRects().length) { closeDrawer(); mainHeadingRef.current?.focus({ preventScroll: true }) }
+      })
+      observer.observe(frame)
+      return () => { observer.disconnect(); if (dialog.open) dialog.close() }
+    }, [drawer])
     const syncViewRoute = (route: any) => {
-      if (viewRouteHash(route) !== viewRouteHash(viewRouteRef.current)) navigationGeneration.current++
-      viewRouteRef.current = route; setViewRoute(route); setMenuOpen(false)
-      if (!routeWriting.current && typeof window !== 'undefined' && window.location.hash !== viewRouteHash(route)) window.location.hash = viewRouteHash(route)
+      const hash = viewRouteHash(route)
+      if (hash !== viewRouteHash(viewRouteRef.current)) navigationGeneration.current++
+      viewRouteRef.current = route; setViewRoute(route); closeDrawer()
+      if (!routeWriting.current && typeof window !== 'undefined' && window.location.hash !== hash) window.location.hash = hash
     }
-    const openDetail = (item: any) => {
-      syncViewRoute({ view: 'ticket', id: item.id, tab: 'overview' })
+    const openDetail = (item: any, tab = 'overview') => {
+      if (!routeId(item.id)) return
       detailFocus.current = document.activeElement as HTMLElement
+      syncViewRoute({ view: 'ticket', id: item.id, tab })
       if (detailIdRef.current !== item.id) { detailRef.current = null; setDetail(null) }
-      detailIdRef.current = item.id; setDetailId(item.id); setDetailTab('overview'); setDetailError('')
+      detailIdRef.current = item.id; setDetailId(item.id); setDetailTab(tab); setDetailError('')
       void readDetail(item.id)
     }
     const closeDetail = () => { detailIdRef.current = ''; setDetailId(''); syncViewRoute({ view: 'board' }) }
     const chooseDetailTab = (tab: string) => { if (!['overview', 'timeline', 'approvals', 'results'].includes(tab)) return; setDetailTab(tab); syncViewRoute({ view: 'ticket', id: detailIdRef.current, tab }) }
-    const openSystem = (tab: string) => {
+    const openSystem = (tab: string, id?: string) => {
       if (!routeSystem.includes(tab) && tab !== 'todo' && tab !== 'decisions-home') return
-      syncViewRoute({ view: tab === 'todo' ? 'decisions-home' : tab })
       if (tab === 'todo') tab = 'decisions-home'
+      const route = { view: tab, ...(['decisions-home', 'decisions'].includes(tab) && routeId(id) ? { id } : {}) }
+      syncViewRoute(route)
       if (['locate', 'images'].includes(tab)) setMobileTab('chat')
       if (!systemRef.current) systemFocus.current = document.activeElement as HTMLElement
-      if (tab === 'decisions' && locateResultRef.current?.status === 'located') { decisionLocationEpoch.current = epochRef.current; setDecisionLocation(structuredClone(locateResultRef.current)) }
       if (systemRef.current !== tab) { closeImageViewer() }
       if (systemRef.current !== tab && (systemRef.current === 'scope' || tab === 'scope')) resetScope()
-      if (systemRef.current !== tab && (systemRef.current === 'locate' || tab === 'locate')) resetLocate()
       systemRef.current = tab; setSystem(tab); setSystemError('')
       if (['stage-models', 'decisions'].includes(tab)) setGoPanels((old: any) => ({ ...old, [tab]: true }))
       if (tab === 'scope') void readScopeProjects()
       else void readSystem()
       if (tab === 'decisions-home' && !sessionWorkPagesRef.current.included) void readSessionWork('included')
     }
-    const closeSystem = () => { if (systemRef.current === 'scope') resetScope(); if (systemRef.current === 'locate') resetLocate(); systemRef.current = ''; setSystem(''); closeImageViewer() }
+    const closeSystem = () => { if (systemRef.current === 'scope') resetScope(); systemRef.current = ''; setSystem(''); closeImageViewer() }
     const navigatePrimary = (tab: string) => {
       if (!['overview', 'projects', 'board', 'chat', 'decisions-home', 'settings'].includes(tab)) return
       if (['overview', 'projects', 'board', 'chat'].includes(tab)) { systemFocus.current = null; closeSystem(); if (tab === 'board') { detailIdRef.current = ''; setDetailId('') }; setMobileTab(tab); setCollapsed(false); syncViewRoute({ view: tab }) }
@@ -1098,20 +1182,23 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const backSystem = () => {
       if (['locate', 'images'].includes(systemRef.current)) navigatePrimary('chat')
       else if (systemRef.current === 'decisions') openSystem('decisions-home')
-      else if (systemRef.current !== 'settings') openSystem('settings')
-      else navigatePrimary('overview')
+      else if (['decisions-home', 'settings'].includes(systemRef.current)) navigatePrimary('chat')
+      else openSystem('settings')
     }
     const navigateProject = (selection: any = {}) => {
       const route = parseViewRoute(viewRouteHash({ ...selection, view: 'projects' }))
       if (route.view !== 'projects') return
       systemFocus.current = null; closeSystem(); setMobileTab('projects'); syncViewRoute(route)
     }
-    const primaryTab = system ? ['decisions', 'decisions-home'].includes(system) ? 'decisions-home' : ['locate', 'images'].includes(system) ? 'chat' : 'settings' : ['board', 'ticket'].includes(viewRoute.view) ? 'projects' : mobileTab
-    const primaryNavigation = () => h('nav', { className: 'saw-mobile-tabs saw-primary-nav', 'aria-label': tr('WorkspaceView') }, ...[['overview', 'GoOverview', '⌂'], ['projects', 'GoProjects', '▦'], ['decisions-home', 'YourDecisions', '◇'], ['chat', 'DeskTitle', '↗'], ['settings', 'Settings', '⚙']].map(([tab, label, icon]) => h('button', { type: 'button', className: 'saw-btn', onClick: () => navigatePrimary(tab!), key: tab, title: tr(label!), 'aria-label': tr(label!), 'aria-pressed': primaryTab === tab, 'aria-current': primaryTab === tab ? 'page' : undefined }, h('span', { className: 'saw-nav-icon', 'aria-hidden': true }, icon), h('span', { className: 'saw-nav-text' }, `${tr(label!)}${tab === 'chat' && newReplies ? ' •' : ''}`))))
+    const primaryTab = system ? ['decisions', 'decisions-home'].includes(system) ? 'decisions-home' : ['locate', 'images'].includes(system) ? 'chat' : 'settings' : mobileTab
+    const primaryNavigation = () => {
+      const navButton = (tab: string, label: string, icon: string) => h('button', { type: 'button', className: 'saw-btn', onClick: () => navigatePrimary(tab), key: tab, 'aria-label': tr(label), 'aria-current': primaryTab === tab ? 'page' : undefined }, h('span', { className: 'saw-nav-icon', 'aria-hidden': true }, icon), h('span', { className: 'saw-nav-text' }, `${tr(label)}${tab === 'chat' && newReplies ? ' •' : ''}`))
+      return h('nav', { className: 'saw-primary-nav', 'aria-label': tr('WorkspaceView') }, navButton('chat', 'DeskTitle', '↗'), navButton('overview', 'GoOverview', '⌂'), navButton('board', 'GoWorkPreview', '≡'), navButton('decisions-home', 'YourDecisions', '◇'), navButton('projects', 'GoProjects', '▦'), h('div', { className: 'saw-nav-settings' }, navButton('settings', 'Settings', '⚙')))
+    }
     routeHandler.current = (route: any) => {
       if (route.view === 'projects') navigateProject(route)
-      else if (route.view === 'ticket') { systemFocus.current = null; closeSystem(); setMobileTab('board'); openDetail({ id: route.id }); setDetailTab(route.tab || 'overview'); syncViewRoute(route) }
-      else if (routeSystem.includes(route.view) || route.view === 'decisions-home') openSystem(route.view)
+      else if (route.view === 'ticket') openTaskRecord(route, route.tab)
+      else if (routeSystem.includes(route.view) || route.view === 'decisions-home') openSystem(route.view, route.id)
       else navigatePrimary(route.view)
     }
     React.useEffect(() => {
@@ -1119,7 +1206,12 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       window.addEventListener('hashchange', receive); receive()
       return () => window.removeEventListener('hashchange', receive)
     }, [])
-    React.useEffect(() => { mainHeadingRef.current?.focus() }, [viewRoute.view])
+    React.useEffect(() => { if (viewRoute.view !== 'chat') mainHeadingRef.current?.focus({ preventScroll: true }) }, [viewRoute.view])
+    React.useEffect(() => {
+      if (viewRoute.view !== 'decisions-home') return
+      if (viewRoute.id) selectedDecisionRef.current?.focus({ preventScroll: true })
+      else mainHeadingRef.current?.focus({ preventScroll: true })
+    }, [viewRoute.view, viewRoute.id])
     const askConfirm = (kind: string, item: any, decision: string) => { setActionError(''); setReason(''); setRevisionGoal(item.brief?.goal || ''); setRevisionFirstAction(item.brief?.firstAction || ''); setConfirmation({ kind, item, decision, epoch: epochRef.current }) }
     const closeConfirm = () => { if (actionBusy.current) return; dialogRef.current?.close(); setConfirmation(null); setActionError(''); setReason('') }
     const perform = async () => {
@@ -1213,9 +1305,8 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const currentMessages = conversation[historyEpoch]
     const pendingPlans = array(workspace?.admissions).filter(plan => plan.state === 'pending' || plan.state === 'approved')
     const desk = deskState(workspace, Date.now(), !!error)
-    const todoCount = desk.actionTotal
     const boardScopeKnown = board?.scope?.kind === 'superagent-ledger' && board.scope.otherSessions === 'not-included'
-    const sessionWork = workspace?.sessionWork
+    const sessionWork = workspace?.sessionWork?.revision === revokedScopeRevision.current ? undefined : workspace?.sessionWork
     const sessionCoverage = !error && sessionWork?.scope === 'current-host' && ['ready', 'partial'].includes(sessionWork?.state) ? sessionWork.state : 'unavailable'
     const latest = composer.receipt
     const pendingRequest = composer.pending
@@ -1223,17 +1314,22 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const reviewingPlan = pendingPlans.find(plan => plan.planId === planReview)
     const latestAssistant = conversation[workspace?.epoch]?.latestAssistant
     const openTaskRecord = (record: any, tab = 'overview') => {
-      closeSystem(); setMobileTab('board'); openDetail({ id: record.ticketId || record.id }); chooseDetailTab(tab)
+      systemFocus.current = null; closeSystem(); setMobileTab('board'); openDetail({ id: record.ticketId || record.id }, tab)
     }
     const showAllTasks = () => { navigatePrimary('board'); changeFilter('', ''); setNotice(tr('AllTasksUnfiltered')) }
-    const openPlan = (plan: any) => { setInboxSelection(`plan:${plan.planId}`); openSystem('decisions-home') }
+    const openPlan = (plan: any) => openSystem('decisions-home', `plan:${plan.planId}`)
+    const openDecision = (entry: any) => {
+      if (entry.kind === 'plan') openPlan(entry.data)
+      else if (entry.data.ticketId) openTaskRecord(entry.data, entry.kind === 'approval' ? 'approvals' : 'overview')
+      else if (entry.kind === 'approval') openSystem('decisions-home', entry.id)
+    }
     const decisionView = (entry: any) => {
       const data = entry.data, plan = entry.kind === 'plan'
       return h('article', { className: 'saw-decision', key: entry.id },
         h('small', { className: 'saw-meta' }, tr(plan ? 'PlanNeedsReview' : entry.kind === 'approval' ? 'OperationNeedsReview' : entry.kind === 'question' ? 'QuestionForYou' : 'TaskNeedsReview')),
         h('h4', { title: plan ? data.brief?.goal : data.title }, displayTitle(plan ? data.brief?.goal : data.title)),
         h('p', { className: 'saw-line-clamp' }, plan ? data.brief?.firstAction || tr('ReviewPlanHint') : entry.kind === 'anomaly' ? tr('StateConflict') : data.summary || tr('InformationNeeded')),
-        button(tr(plan ? 'ReviewPlan' : entry.kind === 'question' ? 'ReadAndAnswer' : entry.kind === 'approval' ? 'ReviewApproval' : 'OpenTask'), () => plan ? openPlan(data) : data.ticketId ? openTaskRecord(data, entry.kind === 'approval' ? 'approvals' : 'overview') : openSystem('todo'), false, { className: 'saw-btn saw-action-primary' }))
+        button(tr(plan ? 'ReviewPlan' : entry.kind === 'question' ? 'ReadAndAnswer' : entry.kind === 'approval' ? 'ReviewApproval' : 'OpenTask'), () => openDecision(entry), false, { className: 'saw-btn saw-action-primary' }))
     }
     const recordView = (entry: any) => {
       const record = entry.data, confirmed = entry.kind === 'confirmed-plan', result = entry.kind === 'result'
@@ -1419,7 +1515,8 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           unresolved && !entry?.pending ? h('p', { className: 'saw-error' }, tr('SessionActionUnresolved')) : null) : null,
         old.length ? h('details', { className: 'saw-box' }, h('summary', null, `${tr('SessionActionRetained')} · ${old.length}`), h('p', { className: 'saw-meta' }, tr('SessionActionRetainedHint')), ...old.map(value => sessionActionEvidence(value, true))) : null)
     }
-    const deliveryKey = (epoch: string, target: any) => JSON.stringify(['delivery', epoch, target.sessionId, target.scopeRevision, target.factRevision, target.project.kind, target.project.key])
+    // Delivery receipts and text drafts live in separate maps, keyed by the same exact target.
+    const deliveryKey = (epoch: string, target: any) => sessionActionKey(epoch, target)
     const currentDelivery = () => {
       const current = currentSessionAction()
       if (!current) return null
@@ -1427,6 +1524,19 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       // A requirement summary for the explicit new-task entry, never a delivery body.
       const requirement = target?.matchField === 'objective' && typeof target.matchText === 'string' && target.matchText.trim() ? target.matchText.trim() : current.title
       return { key: deliveryKey(current.epoch, current.target), epoch: current.epoch, target: current.target, title: current.title, requirement, projectName: current.projectName }
+    }
+    const locateFromComposer = () => {
+      const draft = composerRef.current, epoch = epochRef.current
+      if (!alive.current || !epoch || draftEpochRef.current !== epoch || historyRef.current !== epoch || sendBusy.current || draft.pending || draft.target || draft.origin) return
+      openSystem('locate')
+      editLocateText(draft.draft) // Review the query before the explicit model-backed lookup.
+    }
+    const copyConversationDraftToDelivery = (key: string) => {
+      const current = currentDelivery(), composer = composerRef.current, delivery = deliveriesRef.current[key], action = sessionActionsRef.current[key]
+      if (!alive.current || !current || current.key !== key || draftEpochRef.current !== current.epoch || historyRef.current !== current.epoch || sendBusy.current
+        || composer.pending || composer.target || composer.origin || !composer.draft.trim() || action?.text || action?.pending
+        || delivery?.busy || delivery?.pending || delivery?.status && delivery.status !== 'draft') return
+      editSessionAction(key, 'text', composer.draft)
     }
     const deliveryDraftText = (key: string) => {
       const entry = sessionActionsRef.current?.[key]
@@ -1452,24 +1562,22 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       if (!alive.current || !current || current.key !== key || entry?.busy || entry?.pending || entry?.status && entry.status !== 'draft' || typeof value !== 'string' || value.includes('\0')) return
       saveDelivery(key, { ...(entry || { ...current, operation: 'stop', text: '', busy: null, receipt: null, pending: null, status: 'draft', error: '' }), operation: 'stop', stopReason: value, error: '' })
     }
-    const deliveryImageRefs = () => {
-      const current = currentDelivery(), draft = current ? imageDraftsRef.current?.[current.epoch] : null, target = draft?.target
-      if (!current || !draft || !target || target.sessionId !== current.target.sessionId || target.scopeRevision !== current.target.scopeRevision
-        || target.factRevision !== current.target.factRevision || target.project?.kind !== current.target.project.kind || target.project?.key !== current.target.project.key) return []
-      return array(draft.items).filter((row: any) => row?.status === 'bound' && row.stale !== true && row.receipt && row.receipt.state === 'bound'
+    const deliveryImageRows = () => {
+      const current = currentDelivery(), draft = current ? imageDraftsRef.current?.[current.epoch] : null
+      if (!current || !draft) return []
+      const { target } = current
+      const matches = (candidate: any) => candidate?.sessionId === target.sessionId && candidate.scopeRevision === target.scopeRevision
+        && candidate.factRevision === target.factRevision && candidate.project?.kind === target.project.kind && candidate.project?.key === target.project.key
+      if (!matches(draft.target)) return []
+      return array(draft.items).filter((row: any) => row?.status === 'bound' && row.stale !== true && row.receipt?.state === 'bound' && matches(row.receipt.target)
         && typeof row.receipt.imageId === 'string' && typeof row.receipt.digest === 'string' && /^[a-f0-9]{64}$/.test(row.receipt.digest)
         && Number.isSafeInteger(row.receipt.seq) && row.receipt.seq > 0 && row.receipt.digest === row.digest).slice(0, 5)
-        .map((row: any) => ({ imageId: row.receipt.imageId, digest: row.receipt.digest, seq: row.receipt.seq }))
     }
-    /** Bound exact images of the current draft that also carry a verified local preview. */
-    const deliveryImagePreviews = () => {
-      const current = currentDelivery(), draft = current ? imageDraftsRef.current?.[current.epoch] : null, target = draft?.target
-      if (!current || !draft || !target || target.sessionId !== current.target.sessionId || target.scopeRevision !== current.target.scopeRevision
-        || target.factRevision !== current.target.factRevision || target.project?.kind !== current.target.project.kind || target.project?.key !== current.target.project.key) return []
-      return array(draft.items).filter((row: any) => row?.status === 'bound' && row.stale !== true && row.receipt && row.receipt.state === 'bound'
-        && typeof row.receipt.imageId === 'string' && typeof row.receipt.digest === 'string' && row.receipt.digest === row.digest
-        && typeof row.src === 'string' && row.src).slice(0, 5)
-    }
+    const deliveryImageRefs = () => deliveryImageRows().map((row: any) => imageReference(row.receipt))
+    const deliveryImagesReady = (epoch: string, refs: any[]) => !imageBusyRef.current && array(imageDraftsRef.current?.[epoch]?.items).length === refs.length
+    /** Only previews bound to the exact images shown in the immutable receipt. */
+    const deliveryImagePreviews = (refs: any[]) => deliveryImageRows().filter((row: any) => typeof row.src === 'string' && row.src
+      && refs.some(ref => ref.imageId === row.receipt.imageId && ref.digest === row.receipt.digest && ref.seq === row.receipt.seq))
     const deliveryPayload = (entry: any, requestId: string, confirmationId: string) => {
       const target = entry.target, operation = deliveryOperation(entry.key)
       const payload = { epoch: entry.epoch, requestId, confirmationId, operation,
@@ -1534,6 +1642,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       const images = stop ? [] : deliveryImageRefs()
       const base = { key: current.key, epoch: current.epoch, target: current.target, title: current.title, projectName: current.projectName, requirement: current.requirement,
         operation, text: bodyText, ...(stop ? { stopReason: bodyText } : {}), images, busy: null, receipt: null, error: '' }
+      if (!stop && !deliveryImagesReady(current.epoch, images)) { saveDelivery(current.key, { ...base, pending: null, status: 'draft', error: tr('DeliveryImagesNotReady') }); return }
       // A stop carries no delivered body; its optional reason is still bounded and digest-bound.
       const limit = stop ? 2000 : 16_384
       if (new TextEncoder().encode(bodyText).length > limit || bodyText.includes('\0') || !stop && !bodyText.trim()) { saveDelivery(current.key, { ...base, pending: null, status: 'draft', error: tr(!stop && !bodyText.trim() ? 'DeliveryTextRequired' : 'TextLimit') }); return }
@@ -1549,6 +1658,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         saveDelivery(current.key, preparedEntry)
         // Hashing is async: a new prepare still requires the exact currently located binding.
         if (!alive.current || currentDelivery()?.key !== current.key) { saveDelivery(current.key, { ...preparedEntry, busy: null, pending: null, status: 'draft' }); return }
+        if (JSON.stringify(payload) !== JSON.stringify(deliveryPayload(current, payload.requestId, payload.confirmationId)) || !stop && !deliveryImagesReady(current.epoch, images)) { saveDelivery(current.key, { ...preparedEntry, busy: null, pending: null, status: 'draft', error: tr('DeliveryContentChanged') }); return }
         requested = true
         const receipt = await call('delivery', { action: 'prepare', ...payload })
         if (!validDeliveryReceipt(receipt, preparedEntry)) throw new Error('invalid_delivery_receipt')
@@ -1569,7 +1679,8 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         const digest = await deliveryDigest(payload)
         if (!alive.current || currentDelivery()?.key !== key) { saveDelivery(key, { ...entry, busy: null }); return }
         // Any body/reason/image/target change invalidates the local prepared object before any confirm request.
-        if (digest !== entry.digest) { saveDelivery(key, { ...entry, busy: null, pending: null, receipt: null, digest: undefined, status: 'draft', error: tr('DeliveryContentChanged') }); return }
+        if (digest !== entry.digest || JSON.stringify(payload) !== JSON.stringify(deliveryPayload(current, payload.requestId, payload.confirmationId))
+          || payload.operation !== 'stop' && !deliveryImagesReady(current.epoch, payload.images)) { saveDelivery(key, { ...entry, busy: null, pending: null, receipt: null, digest: undefined, status: 'draft', error: tr('DeliveryContentChanged') }); return }
         const receipt = await call('delivery', { action: 'confirm', ...payload })
         if (!validDeliveryReceipt(receipt, entry) || receipt.state !== 'confirmed') throw new Error('invalid_delivery_confirmation')
         saveDelivery(key, { ...entry, busy: null, receipt, status: 'confirmed', error: '' })
@@ -1707,12 +1818,13 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       updateComposer({ draft: requirement, intent: 'new-task', target: null, origin: { id: current.target.sessionId, title: requirement, source: 'session' } })
       navigatePrimary('chat'); inputRef.current?.focus()
     }
-    const deliveryConfirmationView = () => {
+    const deliveryConfirmationView = (showConversationDraft = false) => {
       const current = currentDelivery(), entry = current ? deliveries[current.key] : null
       const operation = current ? deliveryOperation(current.key) : 'continue', stop = operation === 'stop'
       const bodyText = current ? (stop ? deliveryStopReason(current.key) : deliveryDraftText(current.key)) : ''
       const images = current && !stop ? deliveryImageRefs() : []
-      const previews = current && !stop ? deliveryImagePreviews() : []
+      const imagesReady = !current || stop || deliveryImagesReady(current.epoch, images)
+      const previews = current && !stop ? deliveryImagePreviews(array(entry?.receipt?.images)) : []
       const busy = !!entry?.busy, dispatch = entry?.dispatch
       const body = bodyText.trim() ? new TextEncoder().encode(bodyText).length : 0
       return h('section', { className: 'saw-box saw-delivery', 'aria-label': tr('DeliveryTitle') },
@@ -1740,6 +1852,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
             h('p', null, `${tr('Project')}: ${current.projectName} · ${current.title}`),
             h('p', { className: 'saw-meta' }, `${tr('SessionWorkReference')}: …${String(current.target.sessionId).slice(-8)} · ${tr('Operation')}: ${deliveryOperationName(entry.receipt.operation)}`),
             h('p', { className: 'saw-meta' }, tr('DeliveryBodySummary')), h('p', { className: 'saw-pre' }, deliverySummary(entry.text)),
+             entry.text !== deliverySummary(entry.text) ? h('details', null, h('summary', null, tr('DeliveryBodyFull')), h('p', { className: 'saw-pre' }, entry.text)) : null,
             h('p', { className: 'saw-meta' }, `${tr('DeliveryBodyBytes')}: ${entry.receipt.bodyBytes} · ${tr('DeliveryImages')}: ${array(entry.receipt.images).length}`),
             array(entry.receipt.images).length ? h('p', { className: 'saw-meta' }, tr('DeliveryImagesHint')) : null,
             array(entry.receipt.images).length ? h('p', { className: 'saw-meta' }, tr('DeliveryImagesOriginal')) : null,
@@ -1811,19 +1924,20 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
             h('p', { className: 'saw-meta' }, `${tr('DeliveryStopReasonBytes')}: ${body}`),
             h('p', { className: 'saw-meta' }, entry?.error || deliveryStatusName(entry)),
             button(tr('DeliveryStopPrepare'), () => { void prepareDelivery() }, busy, { className: 'saw-btn saw-action-primary' })) : h(React.Fragment, null,
-            h('p', { className: 'saw-meta' }, tr('DeliveryBodySummary')),
-            bodyText.trim() ? h('p', { className: 'saw-pre' }, deliverySummary(bodyText)) : h('p', { className: 'saw-meta' }, tr('DeliveryTextRequired')),
+             h('label', { className: 'saw-setting' }, tr('SessionActionText'), h('textarea', { value: bodyText, rows: 3, maxLength: 16384, disabled: busy || !!sessionActionsRef.current[current.key]?.pending, onChange: (e: any) => editSessionAction(current.key, 'text', e.target.value) })),
+             showConversationDraft && !bodyText && !sessionActionsRef.current[current.key]?.pending ? button(tr('GoReuseConversationDraft'), () => copyConversationDraftToDelivery(current.key), busy) : null,
+             !imagesReady ? h('p', { className: 'saw-error', role: 'status' }, tr('DeliveryImagesNotReady')) : null,
             h('p', { className: 'saw-meta' }, `${tr('DeliveryBodyBytes')}: ${body} · ${tr('DeliveryImages')}: ${images.length}`),
             images.length ? h('p', { className: 'saw-meta' }, tr('DeliveryImagesHint')) : null,
             images.length ? h('p', { className: 'saw-meta' }, tr('DeliveryImagesOriginal')) : null,
             h('p', { className: 'saw-meta' }, entry?.error || deliveryStatusName(entry)),
-            button(tr('DeliveryPrepare'), () => { void prepareDelivery() }, busy || !bodyText.trim(), { className: 'saw-btn saw-action-primary' }))) : null))
+            button(tr('DeliveryPrepare'), () => { void prepareDelivery() }, busy || !bodyText.trim() || !imagesReady, { className: 'saw-btn saw-action-primary' }))) : null))
     }
     const locateView = (actions?: () => any, images?: () => any) => {
       const result = locateResult
       return h('section', { className: 'saw-session-work', 'aria-label': tr('LocateTitle') },
-        h('nav', { className: 'saw-row', 'aria-label': tr('ScopeBreadcrumb') }, button(tr('Settings'), () => openSystem('settings')), h('span', null, '›'), button(tr('ScopeManagement'), () => openSystem('scope')), h('span', null, '›'), h('strong', { 'aria-current': 'page' }, tr('LocateTitle'))),
-        h('h3', { ref: scopeHeadingRef, tabIndex: -1 }, tr('LocateTitle')), h('p', { className: 'saw-meta' }, tr('LocateHint')), h('p', { className: 'saw-error' }, tr('LocateOnly')),
+        h('p', { className: 'saw-meta' }, tr('DeskTitle')),
+        h('h3', { ref: scopeHeadingRef, tabIndex: -1 }, tr('LocateTitle')), h('p', { className: 'saw-meta' }, tr('LocateHint')), h('p', { className: 'saw-meta' }, tr('LocateOnly')),
         h('label', { className: 'saw-setting' }, tr('LocateQuery'), h('input', { type: 'text', value: locateText, maxLength: 16384, disabled: locateBusy, onChange: (e: any) => editLocateText(e.target.value), placeholder: tr('LocatePlaceholder') })),
         button(tr(locateBusy ? 'Loading' : 'LocateCheck'), () => { void readLocate() }, locateBusy || !locateText.trim()),
         locateError ? h('p', { className: 'saw-error', role: 'alert' }, locateError) : null,
@@ -1832,7 +1946,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           result.status === 'clarify' && /^stage_locate_(?:intent|project)_/.test(String(result.code || '')) ? h('p', { className: 'saw-error' }, tr('LocateIntentClarify')) : null,
           h('p', { className: 'saw-meta' }, `${tr('LocateSearched')}: ${text(result.searched)} · ${tr('LocateCandidateTotal')}: ${text(result.candidateTotal ?? (result.status === 'located' ? 1 : result.status === 'no_match' ? 0 : undefined))}`),
           result.code ? h('p', { className: 'saw-meta' }, `${tr('Code')}: ${result.code}`) : null,
-          h('p', { className: 'saw-error' }, `${tr('LocateOnly')} · ${result.executionReason}`),
+          h('p', { className: 'saw-meta' }, tr('LocateOnly')),
           ...array(result.candidates).map(row => h('article', { className: 'saw-box', key: row.sessionId }, h('h4', null, sessionSourceTitle(row)), h('p', { className: 'saw-meta' }, `${scopeProjectName(row.project)}${row.project.kind === 'project' ? ` · ${tr('ProjectReference')}: ${String(row.project.key).slice(0, 12)}` : ''}`),
             h('p', { className: 'saw-meta' }, `${tr('SessionWorkReference')}: …${String(row.sessionId).slice(-8)} · ${tr(row.evidence === 'structured' ? 'LocateStructured' : 'SessionWorkNoSummary')}`),
             ['objective', 'progress', 'nextAction', 'title'].includes(row.matchField) && typeof row.matchText === 'string' && row.matchText.trim() ? h('p', { className: 'saw-pre' }, h('strong', null, `${tr(({ objective: 'Goal', progress: 'ScopeProgress', nextAction: 'SessionWorkNext', title: 'LocateMatchTitle' } as any)[row.matchField])}: `), row.matchText) : h('p', { className: 'saw-meta' }, tr('LocateMatchUnavailable')),
@@ -1842,19 +1956,27 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         actions ? actions() : null)
     }
     const selectDraftImage = (id: string) => { const draft = imageDraft(); if (draft && draft.items.some((row: any) => row.id === id)) { closeImageViewer(); saveImageDraft(draft.epoch, { ...draft, selected: id }) } }
-    const imageDraftView = () => {
+    const removeLocalDraftImage = (id: string) => {
+      const draft = imageDraft()
+      if (!alive.current || !draft || draftEpochRef.current !== draft.epoch || historyRef.current !== draft.epoch || imageBusyRef.current) return
+      const row = array(draft.items).find(entry => entry.id === id)
+      if (row?.status !== 'local' || row.receipt) return
+      void changeDraftImage(id, 'release')
+      if (!inputRef.current?.disabled) inputRef.current?.focus()
+    }
+    const imageStatusName = (row: any) => tr(({ local: 'ImageLocal', uploading: 'ImageUploading', staged: 'ImageStaged', bound: 'ImageBound', 'upload-unknown': 'ImageUploadUnknown', 'bind-unknown': 'ImageChangeUnknown', 'release-unknown': 'ImageChangeUnknown' } as any)[row.status] || 'Unknown')
+    const imageDraftView = (inline = false) => {
       const draft = imageDrafts[epochRef.current], rows = array(draft?.items), selected = rows.find(row => row.id === draft?.selected)
-      const statusName = (row: any) => tr(({ local: 'ImageLocal', uploading: 'ImageUploading', staged: 'ImageStaged', bound: 'ImageBound', 'upload-unknown': 'ImageUploadUnknown', 'bind-unknown': 'ImageChangeUnknown', 'release-unknown': 'ImageChangeUnknown' } as any)[row.status] || 'Unknown')
       return h('section', { className: 'saw-session-work', 'aria-label': tr('ImageDraftTitle'), onPaste: pasteDraftImages },
-        h('nav', { className: 'saw-row', 'aria-label': tr('ScopeBreadcrumb') }, button(tr('Settings'), () => openSystem('settings')), h('span', null, '›'), button(tr('LocateTitle'), () => openSystem('locate')), h('span', null, '›'), h('strong', { 'aria-current': 'page' }, tr('ImageDraftTitle'))),
+        !inline ? h('nav', { className: 'saw-row', 'aria-label': tr('ScopeBreadcrumb') }, button(tr('Settings'), () => openSystem('settings')), h('span', null, '›'), button(tr('LocateTitle'), () => openSystem('locate')), h('span', null, '›'), h('strong', { 'aria-current': 'page' }, tr('ImageDraftTitle'))) : null,
         h('h3', null, tr('ImageDraftTitle')), h('p', { className: 'saw-meta' }, tr('ImageDraftHint')), h('p', { className: 'saw-error' }, tr('ImageCapabilityBlocked')),
         h('label', { className: 'saw-setting' }, tr('ImagePick'), h('input', { type: 'file', accept: 'image/png', multiple: true, disabled: !!imageBusy || rows.length >= 5, onChange: (event: any) => { const files = Array.from(event.target.files || []); event.target.value = ''; void addDraftImages(files) } })),
         h('p', { className: 'saw-meta' }, tr('ImageFormatLimit')),
         h('div', { className: 'saw-row' }, button(tr('ImageReconcile'), () => { void readDraftImages() }, !draft || !!imageBusy), imageBusy ? h('span', { role: 'status' }, tr('Loading')) : null),
         imageError ? h('p', { className: 'saw-error', role: 'alert' }, imageError) : null,
         draft?.target ? h('section', { className: 'saw-box' }, h('h4', null, tr('ImageTarget')), h('p', null, draft.targetTitle), h('p', { className: 'saw-meta' }, `${tr('SessionWorkReference')}: …${draft.target.sessionId.slice(-8)}`), h('details', null, h('summary', null, tr('TechnicalDetails')), h('p', { className: 'saw-fingerprint' }, `${draft.target.sessionId} · ${draft.target.scopeRevision} · ${draft.target.factRevision}`)), h('p', { className: 'saw-meta' }, tr('ImageBindingOnly'))) : h('p', { className: 'saw-meta' }, tr('ImageNoTarget')),
-        !selected ? h(React.Fragment, null, h('p', { className: 'saw-meta' }, `${tr('ImageCount')}: ${rows.length} / 5`), h('div', { className: 'saw-row', 'aria-label': tr('ImageThumbnails') }, ...rows.map((row, index) => h('button', { type: 'button', className: 'saw-btn', key: row.id, onClick: () => selectDraftImage(row.id), 'aria-label': `${tr('ImageDetails')} ${index + 1}` }, row.src ? h('img', { src: row.src, alt: `${tr('ImagePreview')} ${index + 1}`, style: { width: '72px', height: '72px', objectFit: 'contain' } }) : h('span', null, `${tr('ImageDetails')} ${index + 1}`), h('span', null, statusName(row)))))) : h('article', { className: 'saw-box' },
-          button(tr('ImageBackThumbnails'), () => { closeImageViewer(); saveImageDraft(draft.epoch, { ...draft, selected: '' }) }), h('h4', null, tr('ImageDetails')), h('p', { role: 'status', className: 'saw-meta' }, statusName(selected)),
+        !selected ? h(React.Fragment, null, h('p', { className: 'saw-meta' }, `${tr('ImageCount')}: ${rows.length} / 5`), h('div', { className: 'saw-row', 'aria-label': tr('ImageThumbnails') }, ...rows.map((row, index) => h('button', { type: 'button', className: 'saw-btn', key: row.id, onClick: () => selectDraftImage(row.id), 'aria-label': `${tr('ImageDetails')} ${index + 1}` }, row.src ? h('img', { src: row.src, alt: `${tr('ImagePreview')} ${index + 1}`, style: { width: '72px', height: '72px', objectFit: 'contain' } }) : h('span', null, `${tr('ImageDetails')} ${index + 1}`), h('span', null, imageStatusName(row)))))) : h('article', { className: 'saw-box' },
+          button(tr('ImageBackThumbnails'), () => { closeImageViewer(); saveImageDraft(draft.epoch, { ...draft, selected: '' }) }), h('h4', null, tr('ImageDetails')), h('p', { role: 'status', className: 'saw-meta' }, imageStatusName(selected)),
           selected.stale ? h('p', { className: 'saw-error' }, tr('ImageStale')) : null,
           selected.src ? h('figure', { className: 'saw-image-figure' }, h('img', { src: selected.src, alt: tr('ImagePreview'), style: { maxWidth: '100%', maxHeight: '280px', objectFit: 'contain' } }), h('figcaption', null, tr(selected.originalVerified ? 'ImageOriginalVerified' : 'ImagePreviewOnly'))) : h('p', { className: 'saw-meta' }, tr('ImageNoPreview')),
           h('p', { className: 'saw-meta' }, `${selected.receipt?.width || selected.width || '?'} × ${selected.receipt?.height || selected.height || '?'} · ${selected.receipt?.size || selected.size || '?'} B`),
@@ -1866,7 +1988,14 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           h('p', { className: 'saw-meta' }, tr('ImageReleaseHint')), h('details', null, h('summary', null, tr('TechnicalDetails')), h('code', { className: 'saw-fingerprint' }, `${selected.id} · ${selected.digest}`))),
         imageViewer ? h('dialog', { className: 'saw-confirm saw-image-viewer', ref: imageViewerRef, 'aria-label': tr('ImageEnlarge'), onKeyDown: (event: any) => { if (event.key === 'Escape') event.stopPropagation() }, onCancel: (event: any) => { event.preventDefault(); closeImageViewer() } }, button(tr('ImageClosePreview'), closeImageViewer), h('img', { src: imageViewer.src, alt: tr('ImagePreview'), style: { maxWidth: '100%', maxHeight: '70vh', objectFit: 'contain' } }), h('p', { className: 'saw-meta' }, tr('ImagePreviewOnly'))) : null)
     }
-    const imageLocateEntry = () => h('div', { className: 'saw-row' }, button(tr('ImageDraftTitle'), () => openSystem('images')), currentSessionAction() ? h(React.Fragment, null, button(tr('ImageChooseTarget'), chooseImageTarget), button(tr('GoTargetQuestions'), () => openSystem('decisions'))) : null)
+    const imageLocateEntry = () => {
+      const hasImages = array(imageDrafts[epochRef.current]?.items).length > 0, target = currentSessionAction()
+      return h(React.Fragment, null,
+        target ? button(tr('GoTargetQuestions'), () => openLocatedQuestions(locateResultRef.current)) : null,
+        h('details', { className: 'saw-box', open: hasImages || undefined }, h('summary', null, tr('ImageDraftTitle')),
+          hasImages && target ? button(tr('ImageChooseTarget'), () => chooseImageTarget(true), !!imageBusy) : null,
+          imageDraftView(true)))
+    }
     const scopeSettingsEntry = () => h('section', { className: 'saw-box' }, h('h3', null, tr('ScopeManagement')), h('p', { className: 'saw-meta' }, tr('ScopeEntryHint')), button(tr('ScopeManagement'), () => openSystem('scope'), false, { className: 'saw-btn saw-action-primary' }))
     const overviewView = () => {
       const next = desk.actions[0], groups = groupSessionWork(array(sessionWork?.items).filter(row => row.excluded !== true))
@@ -1878,6 +2007,12 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           h('div', { className: 'saw-project-preview-grid' }, ...groups.map(group => h('button', { type: 'button', className: 'saw-project-card', key: group.key, disabled: group.kind === 'unknown', onClick: () => navigateProject({ projectKey: group.key, tab: 'work' }) }, h('strong', null, group.name), h('span', { className: 'saw-meta' }, `${tr('ProjectLoadedSessions')}: ${group.items.length}`)))), !groups.length ? h('p', { className: 'saw-meta' }, tr('GoNoProjectPreview')) : null),
         h('div', { className: 'saw-row' }, button(tr('GoOpenWorkList'), showAllTasks), h('small', { className: 'saw-meta' }, tr('GoRegisteredWorkHint'))))
     }
+    const openLocatedQuestions = (result: any) => {
+      const id = result?.target?.sessionId
+      if (!routeId(id)) return
+      setDecisionLocations((locations: Record<string, any>) => ({ ...locations, [id]: structuredClone(result) }))
+      openSystem('decisions', id)
+    }
     const inspectSessionQuestions = async (row: any, revision: string) => {
       if (inboxBusy.current || !epochRef.current || row.excluded !== false || row.project?.kind === 'unknown' || !scopeProjectKey(row.project) || !['structured', 'missing'].includes(row.evidence) || !routeId(row.sessionId) || !/^[a-f0-9]{64}$/.test(row.factRevision) || !/^[a-f0-9]{64}$/.test(revision)) return
       const epoch = epochRef.current, route = viewRouteHash(viewRouteRef.current), generation = sessionWorkGeneration.current, navigation = navigationGeneration.current; inboxBusy.current = true; setSystemError('')
@@ -1885,20 +2020,29 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         const result = await call('session-locate', { epoch, text: row.sessionId, sessionId: row.sessionId, revision })
         if (!alive.current || epochRef.current !== epoch || sessionWorkGeneration.current !== generation || navigationGeneration.current !== navigation || viewRouteHash(viewRouteRef.current) !== route || !['decisions-home', 'projects'].includes(viewRouteRef.current.view)) return
         if (result?.status !== 'located' || result.revision !== revision || result.target?.factRevision !== row.factRevision || result.target?.sessionId !== row.sessionId || result.target?.project?.kind !== row.project.kind || result.target?.project?.key !== row.project.key || result.coverage !== 'complete' || result.controlAvailable !== false || result.executionReason !== 'SA_EXECUTION_BOUNDARY_UNVERIFIED') throw new Error('target_changed')
-        openSystem('decisions'); decisionLocationEpoch.current = epoch; setDecisionLocation(structuredClone(result))
+        openLocatedQuestions(result)
       } catch { if (alive.current && epochRef.current === epoch && sessionWorkGeneration.current === generation && navigationGeneration.current === navigation && viewRouteHash(viewRouteRef.current) === route) { setSystemError(tr('LocateChanged')); setNotice(tr('LocateChanged')) } }
       finally { inboxBusy.current = false }
     }
+    // Use the same Host question hints in the rail and in the existing inbox.
+    const sessionDecisionRows = (value: any) => array(value).filter(row => routeId(row?.sessionId) && row.excluded === false && row.evidence === 'structured' && typeof row.decision === 'string' && row.decision.trim() && ['project', 'unassigned'].includes(row.project?.kind))
+    const approvalsSnapshot = systemData['decisions-home']
+    const approvals = array(approvalsSnapshot?.items)
+    const activePlans = pendingPlans.filter(plan => plan.state === 'pending' && plan.expiresAt > Date.now())
+    const activeApprovals = approvals.filter(row => routeId(row?.id) && row.state === 'pending' && row.expiresAt > Date.now())
     const inboxView = () => {
-      const approvals = array(systemData['decisions-home']?.items), page = sessionWorkPages.included
-      const choices = [...pendingPlans.map(plan => ({ id: `plan:${plan.planId}`, kind: 'plan', data: plan, title: plan.brief?.goal || tr('Untitled') })), ...approvals.map(data => ({ id: `approval:${data.id}`, kind: 'approval', data, title: data.summary || tr('Approval') })), ...array(page?.items).filter(row => !row.excluded && row.decision && row.project?.kind !== 'unknown').map(data => ({ id: `session:${data.sessionId}`, kind: 'session', data, title: data.decision }))]
-      const selected = choices.find(row => row.id === inboxSelection)
-      return h('section', { className: 'saw-inbox-layout', 'data-selected': !!selected }, h('div', { className: 'saw-inbox-list' }, h('h3', null, tr('YourDecisions')), h('p', { className: 'saw-meta' }, tr('GoDecisionCoverage')), h('section', { className: 'saw-box', 'aria-label': tr('GoDecisionUncoveredSection') }, h('h4', null, tr('GoDecisionUncoveredSection')), h('p', { className: 'saw-meta' }, tr('GoDecisionUncoveredLegacy')), h('p', { className: 'saw-meta' }, tr('GoDecisionUncoveredApproval')), h('p', { className: 'saw-meta' }, tr('GoApprovalCoverageMissing'))), sessionWorkError ? h('p', { className: 'saw-error', role: 'alert' }, sessionWorkError) : null, button(tr('Refresh'), () => { void readSystem(); void readSessionWork('included') }, !!sessionWorkBusy),
-        ...choices.map(row => h('button', { type: 'button', className: 'saw-inbox-item', key: row.id, onClick: () => setInboxSelection(row.id), 'aria-pressed': inboxSelection === row.id }, h('small', null, tr(row.kind === 'plan' ? 'PlanNeedsReview' : row.kind === 'approval' ? 'OperationNeedsReview' : 'QuestionForYou')), h('strong', null, displayTitle(row.title)))), !choices.length ? h('p', null, tr('GoNoKnownDecision')) : null,
+      const page = sessionWorkPages.included, revision = sessionWork?.revision
+      const sessions = new Map<string, any>()
+      if (revision && page?.revision === revision) for (const row of array(page.items)) sessions.set(row.sessionId, row)
+      if (sessionWork?.revision) for (const row of array(sessionWork.items)) sessions.set(row.sessionId, row)
+      const choices = [...pendingPlans.map(plan => ({ id: `plan:${plan.planId}`, kind: 'plan', data: plan, title: plan.brief?.goal || tr('Untitled') })), ...approvals.map(data => ({ id: `approval:${data.id}`, kind: 'approval', data, title: data.summary || tr('Approval') })), ...sessionDecisionRows([...sessions.values()]).map(data => ({ id: `session:${data.sessionId}`, kind: 'session', data, title: data.decision }))]
+      const selected = choices.find(row => row.id === viewRoute.id)
+      return h('section', { className: 'saw-inbox-layout', 'data-selected': !!selected }, h('div', { className: 'saw-inbox-list' }, h('h3', null, tr('YourDecisions')), h('p', { className: 'saw-meta' }, tr('GoDecisionCoverage')), approvalError ? h('p', { className: 'saw-error', role: 'alert' }, tr('WorkDecisionsUnknown')) : null, h('section', { className: 'saw-box', 'aria-label': tr('GoDecisionUncoveredSection') }, h('h4', null, tr('GoDecisionUncoveredSection')), h('p', { className: 'saw-meta' }, tr('GoDecisionUncoveredLegacy')), h('p', { className: 'saw-meta' }, tr('GoDecisionUncoveredApproval')), h('p', { className: 'saw-meta' }, tr('GoApprovalCoverageMissing'))), sessionWorkError ? h('p', { className: 'saw-error', role: 'alert' }, sessionWorkError) : null, button(tr('Refresh'), () => { void readSystem(); void readSessionWork('included') }, !!sessionWorkBusy),
+        ...choices.map(row => h('button', { type: 'button', className: 'saw-inbox-item', key: row.id, onClick: () => syncViewRoute({ view: 'decisions-home', id: row.id }), 'aria-pressed': selected === row }, h('small', null, tr(row.kind === 'plan' ? 'PlanNeedsReview' : row.kind === 'approval' ? 'OperationNeedsReview' : 'QuestionForYou')), h('strong', null, displayTitle(row.title)))), !choices.length ? h('p', null, tr(approvalsSnapshot && page && !approvalError && !sessionWorkError ? 'GoNoKnownDecision' : 'WorkDecisionsUnknown')) : null,
         systemData['decisions-home']?.next ? button(tr('MoreApprovals'), () => { void readSystem(true) }, systemBusy.current) : null,
         page?.hasMore ? button(tr('SessionWorkLoadMore'), () => { void readSessionWork('included', true) }, !!sessionWorkBusy) : null,
         button(tr('GoBusinessQuestions'), () => openSystem('decisions')), button(tr('LocateTitle'), () => openSystem('locate'))),
-        h('section', { className: 'saw-decision-detail' }, selected ? h(React.Fragment, null, button(tr('GoBackToDecisions'), () => setInboxSelection('')), selected.kind === 'plan' ? admissionView(selected.data) : selected.kind === 'approval' ? approvalView(selected.data) : h(React.Fragment, null, h('h3', null, selected.data.decision), h('p', { className: 'saw-meta' }, `${tr('Project')}: ${scopeProjectName(selected.data.project)} · ${tr('SessionWorkFrom')}: ${sessionSourceTitle(selected.data)}`), h('p', null, selected.data.objective || tr('SessionWorkNoSummary')), button(tr('GoReadExactQuestions'), () => { void inspectSessionQuestions(selected.data, page.revision) }, inboxBusy.current))) : h('p', { className: 'saw-empty' }, tr('GoChooseDecision'))))
+        h('section', { className: 'saw-decision-detail', ref: selectedDecisionRef, tabIndex: -1 }, selected ? h(React.Fragment, null, button(tr('GoBackToDecisions'), () => syncViewRoute({ view: 'decisions-home' })), selected.kind === 'plan' ? admissionView(selected.data) : selected.kind === 'approval' ? approvalView(selected.data) : h(React.Fragment, null, h('h3', null, selected.data.decision), h('p', { className: 'saw-meta' }, `${tr('Project')}: ${scopeProjectName(selected.data.project)} · ${tr('SessionWorkFrom')}: ${sessionSourceTitle(selected.data)}`), h('p', null, selected.data.objective || tr('SessionWorkNoSummary')), button(tr('GoReadExactQuestions'), () => { void inspectSessionQuestions(selected.data, revision) }, inboxBusy.current))) : h('p', { className: 'saw-empty' }, tr(viewRoute.id ? 'GoDecisionNotInPreview' : 'GoChooseDecision'))))
     }
     const systemContent = () => {
       if (system === 'scope') return scopeManagementView()
@@ -1918,13 +2062,64 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       }
       return h(React.Fragment, null, h('p', null, tr('Readonly')), ...[['Runtime', data.runtime], ['Database', data.db], ['Workers', data.workers], ['Supervision', data.watchdog], ['Outbox', data.outbox], ['RecentErrors', data.recentErrors]].map(([key, value]) => h('section', { key, className: 'saw-box' }, h('h3', null, tr(key)), valueView(value))))
     }
+    const workPreview = array(workspace?.briefing?.active?.items).filter(row => routeId(row?.id) && ['open', 'running', 'waiting_human'].includes(row.state)).slice(0, 2)
+    const questionPreview = sessionCoverage !== 'unavailable' ? sessionDecisionRows(sessionWork.items).slice(0, 1) : []
+    const decisionWaiting = !questionPreview.length && (sessionCoverage !== 'ready' || sessionWork?.hasMore === true)
+    const planPreview = [...activePlans].sort((a, b) => b.createdAt - a.createdAt).slice(0, activeApprovals.length ? 1 : 3 - questionPreview.length)
+    const approvalPreview = activeApprovals.slice(0, 3 - questionPreview.length - planPreview.length)
+    const decisionsIncomplete = !!error || !desk.ready || approvalError || !approvalsSnapshot || approvalsSnapshot.next || decisionWaiting
+    const railEpoch = workspace?.epoch || '', railScope = sessionWork?.revision
+    // Load the same read-only project catalog as Projects, only after expanding its preview.
+    React.useEffect(() => {
+      if (!railGroups.projects || !railEpoch || !railScope || error) return
+      const controller = new AbortController()
+      setRailCatalog(null)
+      void goProjects.readCatalog(railEpoch, controller.signal).then(catalog => {
+        if (controller.signal.aborted) return
+        setRailCatalog({ epoch: railEpoch, scope: railScope, catalog: catalog.revision === railScope ? catalog : null })
+      }, () => { if (!controller.signal.aborted) setRailCatalog({ epoch: railEpoch, scope: railScope, catalog: null }) })
+      return () => controller.abort()
+    }, [railGroups.projects, railEpoch, railScope, error])
+    const currentCatalog = !error && railScope && railCatalog?.epoch === railEpoch && railCatalog.scope === railScope ? railCatalog : null
+    const projectPreview = array(currentCatalog?.catalog?.items).filter(row => !row.excluded && row.kind === 'project').slice(0, 3)
+    const railItem = (key: string, title: string, subtitle: string, open: () => void, current: boolean) => h('button', { type: 'button', className: 'saw-rail-item', key, onClick: open, 'aria-current': current ? 'page' : undefined },
+      h('span', null, h('strong', null, displayTitle(title)), subtitle ? h('small', null, subtitle) : null), h('span', { 'aria-hidden': true }, '›'))
+    const railGroup = (key: keyof typeof railGroups, label: string, items: any[], empty: string, all: string, openAll: () => void) => h('details', { className: 'saw-rail-group', open: railGroups[key], onToggle: (event: any) => {
+      const open = event.currentTarget.open === true
+      setRailGroups((groups: typeof railGroups) => groups[key] === open ? groups : { ...groups, [key]: open })
+    } }, h('summary', null, tr(label), h('span', { className: 'saw-rail-fold', 'aria-hidden': true }, '›')),
+      h('div', { className: 'saw-rail-body' }, items.length ? items : h('p', { className: 'saw-meta' }, tr(empty)), h('footer', null, button(tr(all), openAll, false, { className: 'saw-btn saw-text-btn' }))))
+    const railContent = () => h('div', { className: 'saw-rail-content' },
+      railGroup('work', 'GoWorkPreview', workPreview.map(row => railItem(row.id, row.title, stateName(row.state), () => openTaskRecord(row), viewRoute.view === 'ticket' && viewRoute.id === row.id)), error || !Array.isArray(workspace?.briefing?.active?.items) || workspace.briefing.active.total !== 0 ? 'GoWorkPreviewUnavailable' : 'GoNoUnfinishedWork', 'GoOpenWorkList', showAllTasks),
+      railGroup('decisions', 'GoDecisionsPreview', [
+        ...planPreview.map(plan => railItem('plan:' + plan.planId, plan.brief?.goal, tr('PlanNeedsReview'), () => openPlan(plan), viewRoute.id === 'plan:' + plan.planId)),
+        ...approvalPreview.map(row => railItem('approval:' + row.id, row.summary, tr('OperationNeedsReview'), () => openSystem('decisions-home', 'approval:' + row.id), viewRoute.id === 'approval:' + row.id)),
+        ...questionPreview.map(row => {
+          const id = 'session:' + row.sessionId
+          return railItem(id, row.decision, scopeProjectName(row.project), () => openSystem('decisions-home', id), viewRoute.view === 'decisions-home' && viewRoute.id === id)
+        }),
+      ], decisionsIncomplete ? 'WorkDecisionsUnknown' : 'GoNoKnownDecision', 'YourDecisions', () => navigatePrimary('decisions-home')),
+      railGroup('projects', 'GoProjects', projectPreview.map(row => {
+        const projectKey = goProjects.scopeProjectKey(row)
+        return railItem(projectKey, goProjects.projectName(row), '', () => navigateProject({ projectKey, tab: 'work' }), viewRoute.view === 'projects' && viewRoute.projectKey === projectKey)
+      }), error || currentCatalog && !currentCatalog.catalog ? 'GoProjectPreviewUnavailable' : currentCatalog ? 'GoNoProjectPreview' : 'Loading', 'GoAllProjects', () => navigatePrimary('projects')))
     const chatSubmode = ['locate', 'images'].includes(system)
+    // Daily views share this composer; cross-session confirmation and settings remain separate.
+    const showComposer = !system || ['images', 'decisions-home', 'decisions'].includes(system)
+    const composerCaption = pendingRequest?.ticketId && pendingRequest.ticketId !== composer.target?.id ? pendingRequest.ticketId : composer.target?.title || composer.target?.id
+    const composerImages = array(imageDrafts[epochRef.current]?.items)
+    const locateFromDraftDisabled = sending || !!pendingRequest || archive || oldDraft || !!composer.target || !!composer.origin || !workspace
+    const imageFlow = composerImages.length > 0 || !!imageBusy
+    const imageNeedsReconcile = composerImages.some(row => typeof row.status === 'string' && row.status.endsWith('-unknown'))
     const pageTitle = tr(system ? ({ 'decisions-home': 'YourDecisions', decisions: 'GoBusinessQuestions', settings: 'Settings', scope: 'ScopeManagement', 'stage-models': 'GoStageModels', locate: 'LocateTitle', images: 'ImageDraftTitle' } as any)[system] || 'System' : viewRoute.view === 'ticket' ? 'TaskDetails' : ({ overview: 'GoOverview', projects: 'GoProjects', board: 'GoRegisteredWork', chat: 'DeskTitle' } as any)[mobileTab] || 'GoOverview')
-    return h('section', { className: 'saw-frame' }, h('section', { className: 'saw', 'data-menu-open': menuOpen, 'aria-label': tr('Workspace') }, h('style', null, css),
-      h('aside', { className: 'saw-sidebar', id: 'saw-navigation', 'aria-label': tr('WorkspaceView') }, h('div', { className: 'saw-brand' }, h('span', { className: 'saw-brand-symbol', 'aria-hidden': true }, 'G'), h('strong', { className: 'saw-nav-text' }, 'Go')), primaryNavigation(), h('div', { className: 'saw-nav-heading saw-nav-text' }, tr('GoProjectIndex')), h('div', { className: 'saw-project-index' }, ...groupSessionWork(array(sessionWork?.items).filter(row => !row.excluded && row.project?.kind !== 'unknown')).slice(0, 5).map(group => h('button', { type: 'button', className: 'saw-pinned-project', key: group.key, title: group.name, onClick: () => navigateProject({ projectKey: group.key, tab: 'work' }) }, h('i', { 'aria-hidden': true }), h('span', { className: 'saw-nav-text' }, group.name)))), h('div', { className: 'saw-sidebar-bottom' }, button(tr('Health'), () => openSystem('health')), h('p', { className: 'saw-sidebar-note saw-nav-text' }, tr('GoShellBoundary')))),
-      menuOpen ? h('button', { type: 'button', className: 'saw-menu-backdrop', 'aria-label': tr('GoCloseNavigation'), onClick: () => setMenuOpen(false) }) : null,
-      h('main', { className: 'saw-main' }, h('header', { className: 'saw-top' }, button('☰', () => setMenuOpen(!menuOpen), false, { className: 'saw-btn saw-menu-toggle', 'aria-label': tr('GoOpenNavigation'), 'aria-expanded': menuOpen, 'aria-controls': 'saw-navigation' }), h('nav', { className: 'saw-breadcrumbs', 'aria-label': tr('ScopeBreadcrumb') }, button(tr('GoOverview'), () => navigatePrimary('overview')), h('span', { 'aria-hidden': true }, '›'), h('strong', { ref: mainHeadingRef, tabIndex: -1, 'aria-current': 'page' }, pageTitle)),
-        h('div', { className: 'saw-top-actions' }, h('span', { className: `saw-connection${error ? ' saw-connection-error' : ''}`, title: `${tr('LastSync')}: ${time(lastSync)}` }, h('i', { 'aria-hidden': true }), error ? tr('Disconnected') : workspace ? tr('Connected') : tr('Connecting')), button('↻', () => poke.current(), false, { 'aria-label': tr('Sync'), title: tr('Sync'), className: 'saw-btn saw-icon-btn' }), button(tr('DeskTitle'), () => navigatePrimary('chat'), false, { className: 'saw-btn saw-action-primary' }))),
+    return h('section', { className: 'saw-frame', ref: frameRef }, h('section', { className: 'saw', 'aria-label': tr('Workspace') }, h('style', null, css),
+      h('aside', { className: 'saw-sidebar', 'aria-label': tr('WorkspaceView') }, h('div', { className: 'saw-brand' }, h('span', { className: 'saw-brand-symbol', 'aria-hidden': true }, 'G'), h('strong', { className: 'saw-nav-text' }, 'Go')), primaryNavigation()),
+      h('main', { className: 'saw-main' }, h('header', { className: 'saw-top' },
+        h('button', { type: 'button', className: 'saw-btn saw-menu-toggle', onClick: (e: any) => openDrawer('nav', e), 'aria-label': tr('GoOpenNavigation'), 'aria-haspopup': 'dialog', 'aria-expanded': drawer === 'nav', 'aria-controls': 'saw-drawer' }, '☰'),
+        h('div', { className: 'saw-breadcrumbs' }, h('h1', { ref: mainHeadingRef, tabIndex: -1 }, pageTitle)),
+        h('div', { className: 'saw-top-actions' }, h('span', { className: `saw-connection${error ? ' saw-connection-error' : ''}`, title: `${tr('LastSync')}: ${time(lastSync)}` }, h('i', { 'aria-hidden': true }), error ? tr('Disconnected') : workspace ? tr('Connected') : tr('Connecting')), button('↻', () => poke.current(), false, { 'aria-label': tr('Sync'), title: tr('Sync'), className: 'saw-btn saw-icon-btn' }),
+          viewRoute.view !== 'chat' ? button(tr('GoBackToConversation'), () => navigatePrimary('chat')) : null,
+          h('button', { type: 'button', className: 'saw-btn saw-rail-toggle', onClick: (e: any) => openDrawer('rail', e), 'aria-haspopup': 'dialog', 'aria-expanded': drawer === 'rail', 'aria-controls': 'saw-drawer' }, tr('GoWorkBrief')))),
       h('div', { className: 'saw-main-body' }, h('details', { className: 'saw-boundary' }, h('summary', null, h('span', { className: 'saw-safety-dot', 'aria-hidden': true }), tr(workspace?.capabilities?.workerExecution === false ? 'PlanningOnly' : 'ExecutionUnknown')), h('p', null, tr('BoundaryBody'))),
       workspace?.model?.available === false ? h('div', { className: 'saw-banner' }, tr('ModelUnavailable')) : null,
             error ? h('div', { className: 'saw-error saw-banner', role: 'alert' }, error, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => poke.current())) : null,
@@ -1975,34 +2170,48 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           archive ? h('p', { className: 'saw-banner' }, tr('ArchiveReadonly')) : null,
           historyError ? h('p', { className: 'saw-error' }, historyError, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => { void readConversation(historyEpoch) })) : null,
           h('div', { className: 'saw-messages', inert: planReview || replyOpen ? true : undefined, ref: messagesRef, onScroll: (e: any) => { const node = e.currentTarget; autoScroll.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80 }, 'aria-label': tr(activityView === 'briefing' ? 'DeskTitle' : 'ConversationHistory') },
-            chatSubmode ? h('section', { className: 'saw-chat-context' }, button(tr('GoBackToConversation'), () => navigatePrimary('chat')), system === 'locate' ? locateView(sessionActionView, imageLocateEntry) : imageDraftView(), system === 'locate' ? deliveryConfirmationView() : null) : null,
+            chatSubmode ? h('section', { className: 'saw-chat-context' }, button(tr('GoBackToConversation'), () => navigatePrimary('chat')), system === 'locate' ? locateView(Object.values(sessionActions as Record<string, any>).some(row => row.pending) ? sessionActionView : undefined, imageLocateEntry) : imageDraftView(), system === 'locate' ? deliveryConfirmationView(!archive && !oldDraft && !pendingRequest && !composer.target && !composer.origin && !!composer.draft.trim()) : null) : null,
             activityView === 'briefing' ? briefingView() : h(React.Fragment, null,
             latestAssistant ? button(tr('ReadLatestReply'), openReply, false, { className: 'saw-btn saw-text-btn' }) : null,
             h('details', { className: 'saw-history-info' }, h('summary', null, tr('HistoryInfo')), h('p', { className: 'saw-meta' }, tr('HistoryRecordHint'))),
             currentMessages?.hasMore && currentMessages.nextBefore ? button(tr('OlderMessages'), () => { const node = messagesRef.current; if (node) historyAnchor.current = { epoch: historyEpoch, top: node.scrollTop, height: node.scrollHeight }; void readConversation(historyEpoch, currentMessages.nextBefore) }, historyBusy.current) : null,
             !currentMessages ? h('p', { className: 'saw-meta' }, historyError ? tr('HistoryUnavailable') : tr('Connecting')) : !array(currentMessages.items).length ? h('div', { className: 'saw-empty' }, h('h3', null, tr('StartHere')), h('p', null, tr('StartHint'))) : null,
-            ...array(currentMessages?.items).map((message: any) => h('article', { className: `saw-message saw-message-${message.kind}`, key: message.id }, h('div', { className: 'saw-message-head' }, h('strong', null, stateName(message.kind)), h('time', null, time(message.at))), h('p', { className: 'saw-pre' }, message.text), message.stage ? h('details', { className: 'saw-message-technical' }, h('summary', null, tr('TechnicalDetails')), h('small', { className: 'saw-meta' }, `${tr('DeliveryStage')}: ${stateName(message.stage)}`)) : null)),
+            ...array(currentMessages?.items).map((message: any) => h('article', { className: `saw-message saw-message-${message.kind}`, key: message.id }, h('div', { className: 'saw-message-head' }, h('strong', null, stateName(message.kind)), h('time', null, time(message.at))), message.kind === 'assistant' ? h('div', { className: 'saw-pre' }, ...markdownView(h, message.text)) : h('p', { className: 'saw-pre' }, message.text), message.stage ? h('details', { className: 'saw-message-technical' }, h('summary', null, tr('TechnicalDetails')), h('small', { className: 'saw-meta' }, `${tr('DeliveryStage')}: ${stateName(message.stage)}`)) : null)),
             !archive && pendingPlans.length ? h('section', { className: 'saw-plan-references' }, h('h3', null, tr('GoPlansForReview')), ...pendingPlans.map(plan => button(displayTitle(plan.brief?.goal || tr('Untitled')), () => openPlan(plan), false, { key: plan.planId }))) : null)),
           planReview ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('ReviewPlan'), onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); setPlanReview('') } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('ReviewPlan')), button('×', () => setPlanReview(''), false, { ref: planFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, reviewingPlan ? admissionView(reviewingPlan) : h('p', null, tr('PlanChanged')))) : null,
-          replyOpen && latestAssistant ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('CoordinatorReplied'), onKeyDown: (e: any) => { if (e.key === 'Escape') { e.stopPropagation(); setReplyOpen(false) } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('CoordinatorReplied')), button('×', () => setReplyOpen(false), false, { ref: replyFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, h('p', { className: 'saw-pre' }, latestAssistant.text), h('small', { className: 'saw-meta' }, time(latestAssistant.at))), h('footer', { className: 'saw-detail-actions' }, button(tr('Reply'), () => { inspectorReturnToInput.current = true; setReplyOpen(false); replyToCoordinator() }, !!pendingRequest || !!composer.target || !!composer.draft.trim() || oldDraft, { title: tr('ReplyKeepsDraft') }))) : null,
-          h('form', { className: 'saw-composer', onPaste: pasteDraftImages, inert: planReview || replyOpen ? true : undefined, onSubmit: (e: any) => { e.preventDefault(); void submit() } },
-             workspace && workspace.capabilities?.send !== true ? h('p', { className: 'saw-meta', role: 'status' }, tr('SendUnavailable')) : null,
-            array(workspace?.archiveEpochs).length ? h('label', { className: 'saw-history-selector' }, tr('DraftGroup'), h('select', { value: draftEpoch, disabled: sending, onChange: (e: any) => chooseDraftEpoch(e.target.value) }, h('option', { value: workspace.epoch }, tr('CurrentDraft')), ...array(workspace.archiveEpochs).map((row: any, index: number) => h('option', { value: row.epoch, key: row.epoch }, `${tr('ArchivedDraft')} ${index + 1}`)))) : null,
-            oldDraft ? h('p', { className: 'saw-banner' }, tr('OldDraftHint')) : null,
-            h('div', { className: 'saw-row saw-compose-attachments' }, h('label', { className: 'saw-btn' }, tr('ImagePick'), h('input', { type: 'file', className: 'saw-sr', accept: 'image/png', multiple: true, disabled: sending || !!pendingRequest || archive || oldDraft || !!imageBusy, onChange: (event: any) => { const files = Array.from(event.target.files || []); event.target.value = ''; void addDraftImages(files) } })), ...array(imageDrafts[epochRef.current]?.items).map((row, index) => h('button', { type: 'button', className: 'saw-attachment', key: row.id, onClick: () => { selectDraftImage(row.id); openSystem('images') }, 'aria-label': `${tr('ImageDetails')} ${index + 1}` }, row.src ? h('img', { src: row.src, alt: `${tr('ImagePreview')} ${index + 1}`, style: { width: '48px', height: '48px', objectFit: 'contain' } }) : h('span', null, `${tr('ImageDetails')} ${index + 1}`), h('small', null, row.status)))),
-            array(imageDrafts[epochRef.current]?.items).length ? h('p', { className: 'saw-error', role: 'status' }, tr('GoImageSendBlocked')) : null,
-            imageError ? h('p', { className: 'saw-error', role: 'alert' }, imageError) : null,
-            composer.target ? h('div', { className: 'saw-chip' }, `${tr('SupplementTo')}: ${composer.target.title}`, button('×', () => updateComposer({ target: null }), sending || !!pendingRequest, { 'aria-label': tr('CancelTarget') })) : h('div', { className: 'saw-compose-modes', role: 'group', 'aria-label': tr('MessageIntent') }, button(tr('PlanMode'), () => updateComposer({ intent: 'new-task', origin: null }), sending || !!pendingRequest || archive || oldDraft, { 'aria-pressed': composer.intent === 'new-task' }), button(tr('AskMode'), () => updateComposer({ intent: 'message', origin: null }), sending || !!pendingRequest || archive || oldDraft, { 'aria-pressed': composer.intent === 'message' })),
-            composer.origin ? h('div', { className: 'saw-chip' }, `${tr('RecreatedFrom')}: ${composer.origin.title}`, button('×', () => updateComposer({ origin: null }), sending || !!pendingRequest, { 'aria-label': tr('CancelOrigin') })) : null,
-            h('label', { className: 'saw-sr', htmlFor: 'saw-draft' }, tr('InputLabel')), h('textarea', { id: 'saw-draft', ref: inputRef, value: composer.draft, placeholder: tr(composer.target ? 'InputForTask' : composer.intent === 'new-task' ? 'InputForPlan' : 'InputForQuestion'), rows: 2, disabled: sending || !!pendingRequest || archive || oldDraft || !workspace, onChange: (e: any) => updateComposer({ draft: e.target.value }), onKeyDown: (e: any) => { if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent?.isComposing || e.isComposing || e.nativeEvent?.keyCode === 229 || e.keyCode === 229) return; e.preventDefault(); void submit() }, 'aria-describedby': 'saw-input-help' }),
-            h('div', { className: 'saw-compose-footer' }, h('small', { id: 'saw-input-help', className: 'saw-meta' }, tr('KeyboardHint')),
-            pendingRequest ? h('div', { className: 'saw-request' }, h('p', null, tr('PendingRequest')), h('details', null, h('summary', null, tr('RequestDetails')), h('code', { className: 'saw-fingerprint' }, pendingRequest.requestId)), h('div', { className: 'saw-row' }, button(tr('CheckStatus'), () => { void submit(true) }, sending), button(tr('RetrySameRequest'), () => { void submit(false) }, sending || pendingRequest.epoch !== workspace?.epoch || archive), latest?.stage === 'unknown' && latest.accepted === false && Number.isSafeInteger(latest.seq) ? button(tr('CancelUnknownRequest'), () => askConfirm('request', { payload: pendingRequest, seq: latest.seq }, 'cancel'), sending || pendingRequest.epoch !== workspace?.epoch || archive) : null)) : h('button', { type: 'submit', className: 'saw-btn saw-send', disabled: sending || archive || oldDraft || !composer.draft.trim() || !!imageBusy || array(imageDrafts[epochRef.current]?.items).length > 0 || workspace?.capabilities?.send !== true }, sending ? tr('Sending') : tr(composer.target ? 'SendInput' : composer.intent === 'new-task' ? 'GeneratePlan' : 'Send'))),
-            latest ? h('details', { className: 'saw-receipt' }, h('summary', null, tr('RequestDetails')), h('p', { className: 'saw-meta' }, `${latest.accepted === true ? tr('Accepted') : tr('Unknown')}: ${stateName(latest.stage)}${latest.code ? ` · ${latest.code}` : ''}`)) : null,
-            notice ? h('p', { className: 'saw-meta' }, notice) : null)))),
+          replyOpen && latestAssistant ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('CoordinatorReplied'), onKeyDown: (e: any) => { if (e.key === 'Escape') { e.stopPropagation(); setReplyOpen(false) } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('CoordinatorReplied')), button('×', () => setReplyOpen(false), false, { ref: replyFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, h('div', { className: 'saw-pre' }, ...markdownView(h, latestAssistant.text)), h('small', { className: 'saw-meta' }, time(latestAssistant.at))), h('footer', { className: 'saw-detail-actions' }, button(tr('Reply'), () => { inspectorReturnToInput.current = true; setReplyOpen(false); replyToCoordinator() }, !!pendingRequest || !!composer.target || !!composer.draft.trim() || oldDraft, { title: tr('ReplyKeepsDraft') }))) : null))),
       (system || Object.keys(goPanels).length) ? h('section', { className: 'saw-system saw-primary-panel', hidden: !system || chatSubmode, role: 'region', 'aria-labelledby': 'saw-primary-title', onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); backSystem() } } }, h('header', { className: 'saw-detail-head' }, h('h2', { id: 'saw-primary-title' }, tr(system === 'todo' ? 'Todo' : system === 'settings' ? 'Settings' : system === 'decisions-home' ? 'YourDecisions' : system === 'scope' ? 'ScopeManagement' : system === 'locate' ? 'LocateTitle' : system === 'images' ? 'ImageDraftTitle' : system === 'stage-models' ? 'GoStageModels' : system === 'decisions' ? 'GoBusinessQuestions' : 'System')), button(tr('BackToDesk'), backSystem, false, { ref: systemCloseRef, 'aria-label': tr('CloseSystem') })), scopeMutationBanner(), systemError ? h('div', { className: 'saw-error saw-banner' }, systemError, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => { void readSystem() })) : null, h('div', { className: 'saw-system-scroll' }, systemContent(),
         goPanels['stage-models'] ? h('div', { hidden: system !== 'stage-models' }, h(goSettings.StageModels, { epoch: workspace?.epoch || '', active: system === 'stage-models' })) : null,
-        goPanels.decisions ? h('div', { hidden: system !== 'decisions' }, h(goDecisions.Decisions, { epoch: workspace?.epoch || '', active: system === 'decisions', located: decisionLocationEpoch.current === workspace?.epoch ? decisionLocation : null })) : null)) : null),
+        goPanels.decisions ? h('div', { hidden: system !== 'decisions' }, h(goDecisions.Decisions, { epoch: workspace?.epoch || '', active: system === 'decisions', located: sessionWork?.revision && Object.hasOwn(decisionLocations, viewRoute.id) && decisionLocations[viewRoute.id]?.revision === sessionWork.revision ? decisionLocations[viewRoute.id] : null })) : null)) : null,
+      h('form', { className: 'saw-composer', hidden: !showComposer, onPaste: pasteDraftImages, inert: mobileTab === 'chat' && (!system || chatSubmode) && (planReview || replyOpen) ? true : undefined, onSubmit: (e: any) => { e.preventDefault(); if (!imageFlow) void submit() } },
+        h('div', { className: 'saw-compose-support' },
+          workspace && workspace.capabilities?.send !== true ? h('p', { className: 'saw-meta', role: 'status' }, tr('SendUnavailable')) : null,
+          array(workspace?.archiveEpochs).length ? h('label', { className: 'saw-history-selector' }, tr('DraftGroup'), h('select', { value: draftEpoch, disabled: sending, onChange: (e: any) => chooseDraftEpoch(e.target.value) }, h('option', { value: workspace.epoch }, tr('CurrentDraft')), ...array(workspace.archiveEpochs).map((row: any, index: number) => h('option', { value: row.epoch, key: row.epoch }, `${tr('ArchivedDraft')} ${index + 1}`)))) : null,
+          oldDraft ? h('p', { className: 'saw-banner' }, tr('OldDraftHint')) : null,
+          h('div', { className: 'saw-compose-toolbar' },
+            !composer.target ? h('div', { className: 'saw-compose-modes', role: 'group', 'aria-label': tr('MessageIntent') }, button(tr('PlanMode'), () => updateComposer({ intent: 'new-task', origin: null }), sending || !!pendingRequest || archive || oldDraft, { 'aria-pressed': composer.intent === 'new-task' }), button(tr('AskMode'), () => updateComposer({ intent: 'message', origin: null }), sending || !!pendingRequest || archive || oldDraft, { 'aria-pressed': composer.intent === 'message' })) : null,
+            imageFlow ? null : button(tr('GoLocateFromDraft'), locateFromComposer, locateFromDraftDisabled),
+            h('label', { className: 'saw-btn' }, tr('ImagePick'), h('input', { type: 'file', className: 'saw-sr', accept: 'image/png', multiple: true, disabled: sending || !!pendingRequest || archive || oldDraft || !!imageBusy, onChange: (event: any) => { const files = Array.from(event.target.files || []); event.target.value = ''; void addDraftImages(files) } }))),
+          composerImages.length ? h('div', { className: 'saw-compose-attachments' }, ...composerImages.map((row, index) => h('div', { className: 'saw-compose-attachment', key: row.id },
+            h('button', { type: 'button', className: 'saw-attachment', onClick: () => { selectDraftImage(row.id); openSystem('images') }, 'aria-label': `${tr('ImageDetails')} ${index + 1}`, title: imageStatusName(row) }, row.src ? h('img', { src: row.src, alt: `${tr('ImagePreview')} ${index + 1}`, style: { width: '48px', height: '48px', objectFit: 'contain' } }) : h('span', null, `${tr('ImageDetails')} ${index + 1}`)),
+            row.status === 'local' && !row.receipt ? button('×', () => removeLocalDraftImage(row.id), !!imageBusy || archive || oldDraft, { 'aria-label': `${tr('ImageRemoveLocal')} ${index + 1}`, title: tr('ImageRemoveLocal') }) : null))) : null,
+          imageError ? h('p', { className: 'saw-error', role: 'alert' }, imageError) : null,
+          composer.origin ? h('div', { className: 'saw-chip' }, `${tr('RecreatedFrom')}: ${composer.origin.title}`, button('×', () => updateComposer({ origin: null }), sending || !!pendingRequest, { 'aria-label': tr('CancelOrigin') })) : null,
+          pendingRequest ? h('div', { className: 'saw-request' }, h('p', null, tr('PendingRequest')), h('details', null, h('summary', null, tr('RequestDetails')), h('code', { className: 'saw-fingerprint' }, pendingRequest.requestId)), h('div', { className: 'saw-row' }, button(tr('CheckStatus'), () => { void submit(true) }, sending), button(tr('RetrySameRequest'), () => { void submit(false) }, sending || pendingRequest.epoch !== workspace?.epoch || archive), latest?.stage === 'unknown' && latest.accepted === false && Number.isSafeInteger(latest.seq) ? button(tr('CancelUnknownRequest'), () => askConfirm('request', { payload: pendingRequest, seq: latest.seq }, 'cancel'), sending || pendingRequest.epoch !== workspace?.epoch || archive) : null)) : null,
+          latest ? h('details', { className: 'saw-receipt' }, h('summary', null, tr('RequestDetails')), h('p', { className: 'saw-meta' }, `${latest.accepted === true ? tr('Accepted') : tr('Unknown')}: ${stateName(latest.stage)}${latest.code ? ` · ${latest.code}` : ''}`)) : null,
+          notice && notice !== tr('GoImageSendBlocked') ? h('p', { className: 'saw-meta' }, notice) : null),
+        h('label', { className: 'saw-sr', htmlFor: 'saw-draft' }, tr('InputLabel')), h('textarea', { id: 'saw-draft', ref: inputRef, value: composer.draft, placeholder: tr(composer.target ? 'InputForTask' : composer.intent === 'new-task' ? 'InputForPlan' : 'InputForQuestion'), rows: 2, disabled: sending || !!pendingRequest || archive || oldDraft || !workspace, onChange: (e: any) => updateComposer({ draft: e.target.value }), onKeyDown: (e: any) => { if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent?.isComposing || e.isComposing || e.nativeEvent?.keyCode === 229 || e.keyCode === 229) return; e.preventDefault(); if (!imageFlow) void submit() }, 'aria-describedby': imageFlow ? 'saw-compose-image-help' : 'saw-input-help' }),
+        imageFlow ? h('p', { id: 'saw-compose-image-help', className: 'saw-meta saw-compose-image-help', role: 'status' }, tr(imageBusy === 'local' || !composerImages.length ? 'GoImagePreparing' : imageNeedsReconcile ? 'GoImageNeedsReconcile' : 'GoImageSendBlocked')) : null,
+        h('div', { className: 'saw-compose-footer' },
+          composerCaption ? h('div', { className: 'saw-chip' }, h('span', { className: 'saw-compose-recipient saw-compose-target-title', title: composerCaption }, `${tr('SupplementTo')}: ${composerCaption}`), composer.target ? button('×', () => updateComposer({ target: null }), sending || !!pendingRequest, { 'aria-label': tr('CancelTarget') }) : null) : h('small', { className: 'saw-compose-recipient' }, tr('GoCoordinatorRecipient')),
+          imageFlow ? null : h('small', { id: 'saw-input-help', className: 'saw-meta' }, tr('KeyboardHint')),
+          composerImages.length ? (locateFromDraftDisabled || imageNeedsReconcile ? button(tr('GoManageImages'), () => openSystem('images'), false, { className: 'saw-btn saw-send', 'aria-describedby': 'saw-compose-image-help' }) : button(tr('GoChooseImageConversation'), locateFromComposer, false, { className: 'saw-btn saw-send', 'aria-describedby': 'saw-compose-image-help' }))
+            : !pendingRequest ? h('button', { type: 'submit', className: 'saw-btn saw-send', disabled: sending || archive || oldDraft || !composer.draft.trim() || !!imageBusy || workspace?.capabilities?.send !== true }, sending ? tr('Sending') : tr(composer.target ? 'SendInput' : composer.intent === 'new-task' ? 'GeneratePlan' : 'Send')) : null))),
       h('footer', { className: 'saw-page-footer' }, h('span', null, tr('GoShellBoundary')), h('span', null, `${tr('LastSync')}: ${time(lastSync)}`))),
+      h('aside', { className: 'saw-rail', 'aria-labelledby': 'saw-rail-title' }, h('header', { className: 'saw-rail-head' }, h('h2', { id: 'saw-rail-title' }, tr('GoWorkBrief'))), drawer === 'rail' ? null : railContent()),
+      h('dialog', { id: 'saw-drawer', className: 'saw-drawer', ref: drawerRef, 'data-kind': drawer, 'aria-labelledby': 'saw-drawer-title', onCancel: (event: any) => { event.preventDefault(); closeDrawer() }, onClick: (event: any) => { if (event.target === event.currentTarget) closeDrawer() } }, drawer ? h('div', { className: 'saw-drawer-sheet' },
+        h('header', { className: 'saw-drawer-head' }, h('h2', { id: 'saw-drawer-title' }, tr(drawer === 'nav' ? 'GoNavigation' : 'GoWorkBrief')), button('×', closeDrawer, false, { 'aria-label': tr(drawer === 'nav' ? 'GoCloseNavigation' : 'GoCloseWorkBrief') })),
+        drawer === 'nav' ? h('div', { className: 'saw-drawer-nav' }, primaryNavigation()) : railContent()) : null),
       confirmation ? h('dialog', { ref: dialogRef, className: 'saw-confirm', 'aria-labelledby': 'saw-confirm-title', onCancel: (e: any) => { e.preventDefault(); closeConfirm() } }, h('h2', { id: 'saw-confirm-title' }, tr('ConfirmAction')), h('p', null, tr(confirmation.kind === 'request' ? 'CancelUnknownRequest' : confirmation.kind === 'revision' ? 'RevisePlan' : confirmation.kind === 'stop' ? 'StopConfirm' : confirmation.decision === 'approve' ? 'ApproveConfirm' : 'RejectConfirm')), h('div', { className: 'saw-confirm-body' }, confirmation.kind === 'request' ? h('p', null, tr('CancelUnknownHint')) : confirmation.kind === 'revision' ? h(React.Fragment, null, h('p', null, tr('RevisionHint')), h('label', null, tr('Goal'), h('textarea', { value: revisionGoal, required: true, maxLength: 8000, onChange: (e: any) => setRevisionGoal(e.target.value) })), h('label', null, tr('FirstAction'), h('textarea', { value: revisionFirstAction, required: true, maxLength: 4000, onChange: (e: any) => setRevisionFirstAction(e.target.value) }))) : confirmation.kind === 'admission' ? admissionView(confirmation.item, true) : confirmation.kind === 'approval' ? h(React.Fragment, null, h('h3', null, confirmation.item.summary || tr('Approval')), fields([['Kind', text(confirmation.item.kind)], ['Fingerprint', h('code', { className: 'saw-fingerprint' }, text(confirmation.item.fingerprint))], ['Expiry', time(confirmation.item.expiresAt)]]), valueView(confirmation.item.impact?.details)) : h('p', null, confirmation.item.title)), !['admission', 'revision', 'request'].includes(confirmation.kind) ? h('label', { className: 'saw-reason' }, tr('ReasonRequired'), h('textarea', { rows: 3, value: reason, required: true, maxLength: 2000, onChange: (e: any) => setReason(e.target.value), 'aria-required': true })) : null, actionError ? h('p', { className: 'saw-error', role: 'alert' }, actionError) : null, h('div', { className: 'saw-row' }, button(tr('Cancel'), closeConfirm, acting), button(acting ? tr('Saving') : tr('Confirm'), () => { void perform() }, acting || (confirmation.kind === 'revision' ? !revisionGoal.trim() || !revisionFirstAction.trim() : !['admission', 'request'].includes(confirmation.kind) && !reason.trim())))) : null))
   }
 }

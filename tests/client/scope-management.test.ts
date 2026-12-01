@@ -22,7 +22,7 @@ const page = (items: any[], revision = 'r1', extra: any = {}) => ({ state: 'read
 function harness() {
   const calls: any[] = [], events: any[] = [], g: any = {
     array, tr: (key: string) => key, scopeMutation: null, epochRef: { current: 'epoch' }, alive: { current: true }, systemRef: { current: 'scope' },
-    scopeProjectsRef: { current: null }, scopeProjectRef: { current: null }, scopePagesRef: { current: {} }, scopeViewRef: { current: 'included' }, scopeBusyRef: { current: null }, scopeVersion: { current: 0 }, scopeMutationRef: { current: null }, sessionWorkPagesRef: { current: {} }, sessionWorkGeneration: { current: 0 }, sessionWorkBusyRef: { current: false },
+    scopeProjectsRef: { current: null }, scopeProjectRef: { current: null }, scopePagesRef: { current: {} }, scopeViewRef: { current: 'included' }, scopeBusyRef: { current: null }, scopeVersion: { current: 0 }, scopeMutationRef: { current: null }, sessionWorkPagesRef: { current: {} }, sessionWorkGeneration: { current: 0 }, sessionWorkBusyRef: { current: false }, revokedScopeRevision: { current: null }, setDecisionLocations() {}, resetLocate() {},
     call: async (path: string, input: any) => { calls.push({ path, input }); return page([]) }, poke: { current: () => events.push('preview') },
   }
   for (const key of ['ScopeProjects', 'ScopeProject', 'ScopePages', 'ScopeView', 'ScopeBusy', 'ScopeError', 'ScopeReceipt', 'ScopeMutation', 'SessionWorkPages', 'SessionWorkBusy', 'SessionWorkError', 'Notice']) g[`set${key}`] = (value: any) => { g[key[0]!.toLowerCase() + key.slice(1)] = value; events.push([key, value]) }
@@ -245,7 +245,7 @@ describe('hierarchical management scope UI closures', () => {
     const pending = g.changeScopeIncluded('session', row, false, 'r1'); g.resetScope(); g.systemRef.current = 'sources'
     resolve({ sessionId: row.sessionId, included: false, revision: 'r2' }); await pending
     expect(g.scopeMutationRef.current.status).toBe('confirmed'); expect(g.sessionWorkPagesRef.current).toEqual({}); expect(g.sessionWorkPages).toEqual({})
-    expect(g.sessionWorkGeneration.current).toBe(1); expect(events).toContain('preview'); expect(calls).toHaveLength(1)
+    expect(g.sessionWorkGeneration.current).toBe(1); expect(g.revokedScopeRevision.current).toBe('r1'); expect(events).toContain('preview'); expect(calls).toHaveLength(1)
   })
 
   it('fences a Sources read started before scope exclusion so late work cannot repopulate the cache', async () => {

@@ -157,7 +157,7 @@ function resumeAgentOptions(host: WorkerAgentHost): Record<string, unknown> | un
  * Assignment's pre-allocated session id; the Ticket directory is durable
  * `meta.cwd`, so the Host sandbox root is the Ticket, not the Router parent.
  */
-export async function startAgentWorker(input: WorkerInput & { readonly boundaryAllowed: boolean }, host: WorkerAgentHost): Promise<AgentWorkerHandle> {
+export async function startAgentWorker(input: WorkerInput & { readonly boundaryAllowed: boolean; readonly assertCurrent?: () => void }, host: WorkerAgentHost): Promise<AgentWorkerHandle> {
   if (!input.boundaryAllowed) throw coded('SA_EXECUTION_BOUNDARY_UNVERIFIED', 'Worker execution boundary is not verified')
   if (typeof host.agents.create !== 'function') throw coded('SA_WORKER_AGENT_UNAVAILABLE', 'Host agent factory is unavailable; L1 Worker cannot be created')
   const identity: AgentWorkerIdentity = { sessionId: input.assignment.sessionId, ticketDir: input.workdir, preset: input.preset, mode: 'create' }
@@ -175,6 +175,8 @@ export async function startAgentWorker(input: WorkerInput & { readonly boundaryA
   }
   try {
     verifyLive(host, handle, identity)
+    // Creation can race a stop. Recheck before waking the new Agent with its task.
+    input.assertCurrent?.()
     if (typeof handle?.agent?.followup !== 'function') throw coded('SA_WORKER_PROMPT_FAILED', 'Worker Agent cannot accept its task message')
     await handle.agent.followup(taskMessage(input))
   } catch (error) {

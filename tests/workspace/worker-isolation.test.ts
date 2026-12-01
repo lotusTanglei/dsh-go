@@ -126,13 +126,13 @@ function fakeHost(workRoot: string): FakeHost {
   return { ctx, created, resumed, mounted, restrictions, followups, disposed, router: () => agents.get(created.find(row => row.input.meta?.agentPreset === 'dsh-superagent-router')?.agent.id ?? ''), snapshots, agents }
 }
 
-function harness(options: { verified: boolean; preload?: (store: Store, facts: { dir: string; workRoot: string; source: string; routerKey: string }) => void }) {
+function harness(options: { verified: boolean; maxWorkers?: number; preload?: (store: Store, facts: { dir: string; workRoot: string; source: string; routerKey: string }) => void }) {
   const dir = workroot()
   const source = repository(dir)
   const workRoot = join(dir, 'work')
   const stateDir = join(dir, 'state')
   mkdirSync(workRoot); mkdirSync(stateDir)
-  const config = resolveConfig({ ...defaults, stateDir, dbPath: '', lockPath: '', workRoot, sources: [], confirm: 'never', watchdogIntervalMs: 60_000, executionBoundary: options.verified ? 'verified-dir' : 'unverified', executionProbePath: options.verified ? join(dir, 'probe.json') : '', roleTools: defaults.roleTools } as Config)
+  const config = resolveConfig({ ...defaults, stateDir, dbPath: '', lockPath: '', workRoot, sources: [], confirm: 'never', watchdogIntervalMs: 60_000, maxWorkers: options.maxWorkers ?? defaults.maxWorkers, executionBoundary: options.verified ? 'verified-dir' : 'unverified', executionProbePath: options.verified ? join(dir, 'probe.json') : '', roleTools: defaults.roleTools } as Config)
   if (options.verified) writeFileSync(config.executionProbePath, JSON.stringify(probeReceipt()))
   const store = openStore({ dbPath: config.dbPath })
   const fake = fakeHost(workRoot)
@@ -191,6 +191,41 @@ describe('L1/L2 production Worker boundary', () => {
     const receipt = h.store.repos.kv.get(`worker-copy:v1:${seeded.id}`)?.v as any
     expect(receipt).toMatchObject({ schemaVersion: 1, ticketId: seeded.id })
     expect(receipt.baselineDigest).toMatch(/^[a-f0-9]{64}$/)
+  })
+
+  it.skipIf(!darwin)('honors capacity and coalesces two starts for one open ticket while copies are preparing', async () => {
+    const h = harness({ verified: true, maxWorkers: 1 })
+    await h.runtime.ready
+    const input = { routerId: h.runtime.diagnostics().mainSessionId!, source: h.source, workRoot: h.workRoot }
+    const a = seedTicket(h.store, input), b = seedTicket(h.store, input)
+    const starts = await Promise.all([h.runtime.startAssignment(a.id), h.runtime.startAssignment(a.id), h.runtime.startAssignment(b.id)])
+    expect(starts.map(result => result.code).sort()).toEqual(['SA_QUEUED', 'SA_QUEUED', 'SA_STARTED'])
+    const [active] = h.store.repos.assignment.all()
+    expect(h.store.repos.assignment.all()).toHaveLength(1)
+    expect(h.fake.created.filter(row => row.input.meta?.agentPreset === 'dsh-superagent-worker')).toHaveLength(1)
+    const remaining = active!.ticket_id === a.id ? b : a
+    expect(h.store.repos.ticket.get(remaining.id)).toMatchObject({ state: 'open' })
+    await h.runtime.stopTicket(String(active!.ticket_id), 'end fixture')
+    await expect(h.runtime.startAssignment(remaining.id)).resolves.toMatchObject({ code: 'SA_STARTED' })
+  })
+
+  it.skipIf(!darwin)('does not prompt a worker whose ticket was stopped during host creation', async () => {
+    const h = harness({ verified: true })
+    await h.runtime.ready
+    const seed = seedTicket(h.store, { routerId: h.runtime.diagnostics().mainSessionId!, source: h.source, workRoot: h.workRoot })
+    const agents = h.fake.ctx.agents, create = agents.create.bind(agents)
+    let createdId = ''
+    agents.create = async (input: any) => {
+      const created = await create(input)
+      createdId = created.agent.id
+      await h.runtime.stopTicket(seed.id, 'stop before first prompt')
+      return created
+    }
+    await expect(h.runtime.startAssignment(seed.id)).rejects.toMatchObject({ code: 'SA_WORKER_START_REVOKED' })
+    expect(createdId).not.toBe('')
+    expect(h.fake.followups.some(row => row.id === createdId)).toBe(false)
+    expect(h.fake.disposed).toContain(createdId)
+    expect(h.store.repos.ticket.get(seed.id)).toMatchObject({ state: 'ended', outcome: 'stopped' })
   })
 
   it.skipIf(!darwin)('runs go_bash inside the Ticket, denies escapes, rejects tools after the Assignment ends and completes through report_result', async () => {

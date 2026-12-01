@@ -201,6 +201,8 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
        * with the fresh Agent context before publication, and never auto-apply a preset outside setup.
        */
       async resume(input) {
+        // The installed Cordis service reads this.ctx inside AgentRegistry.resume.
+        if (this !== ctx.agents) throw new TypeError('AgentRegistry.resume requires its service receiver')
         calls.resume(input)
         const id = String(input?.resumeSessionId)
         if (resumeMode === 'conflict') throw Object.assign(new Error(`session "${id}" is already owned by an active write handle`), { name: 'SessionAlreadyOwnedError' })
@@ -263,6 +265,12 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
       const header = headers.get(id) ?? (id === router?.id ? { id, agentPreset: 'dsh-superagent-router' } : { id, cwd: '/tmp/fake-target', agentPreset: 'dsh-preset-target' })
       return { session: { ...header }, events: [...events] }
     } },
+  }
+  services.attachments = ctx.attachments
+  // Match Cordis sibling-service access: optional services exist only through get().
+  // Existing image/answer tests must exercise that path instead of permissive object reads.
+  for (const name of ['agentDefaultModel', 'attachments', 'userQuestions']) {
+    Object.defineProperty(ctx, name, { get() { throw new Error(`cannot get property "${name}" without inject`) } })
   }
   // legacyInput is deliberately omitted: this exercises the new workspace path.
   let runtime = options.production ? createRuntime(ctx, store, config) : createRuntime(ctx, store, config, undefined, { spawner: fakeSpawner })

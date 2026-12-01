@@ -60,13 +60,15 @@ function harness() {
     alive: { current: true }, epochRef: { current: 'epoch-one' }, systemRef: { current: 'locate' },
     locateResultRef: { current: located(target) }, locateTextRef: { current: '' }, locateVersion: { current: 0 }, locateBusyRef: { current: null },
     sessionActionsRef: { current: {} }, deliveries: {}, deliveriesRef: { current: {} }, deliveryBusyRef: { current: null },
-    imageDraftsRef: { current: {} },
+    imageDraftsRef: { current: {} }, imageReference: ({ imageId, digest, seq }: any) => ({ imageId, digest, seq }),
+    historyRef: { current: 'epoch-one' }, sendBusy: { current: false }, openSystem: (tab: string) => { navigations.push(tab); g.systemRef.current = tab },
     scopeProjectKey: (p: any) => p?.kind === 'project' && p.key ? `project:${p.key}` : p?.kind === 'unassigned' ? 'unassigned' : '',
     scopeProjectName: (p: any) => p?.name || p?.key, sessionSourceTitle: (value: any) => value.title,
     composerRef: { current: draft }, updates, notices, navigations,
     updateComposer: (value: any) => { updates.push(value) }, navigatePrimary: (tab: string) => { navigations.push(tab) }, setNotice: (value: string) => { notices.push(value) },
     inputRef: { current: null }, draftEpochRef: { current: 'epoch-one' }, imageBusyRef: { current: null },
     setDeliveries: (value: any) => { g.deliveries = value; events.push(value) },
+    setSessionActions: () => {}, setLocateText: () => {},
     setLocateResult: (value: any) => { g.locateResultRef.current = value; events.push(value) }, setLocateBusy: (value: any) => { g.locateBusy = value }, setLocateError: (value: any) => { g.locateError = value; events.push(value) },
     call: async (path: string, input: any) => {
       calls.push({ path, input })
@@ -78,21 +80,23 @@ function harness() {
       return receipt(input, 'prepared')
     },
   }
-  for (const name of ['sessionActionKey', 'currentSessionAction', 'deliveryKey', 'currentDelivery', 'deliveryDraftText', 'deliveryStopReason', 'deliveryOperation',
-    'selectDeliveryOperation', 'editDeliveryStopReason', 'deliveryImageRefs', 'deliveryImagePreviews',
+  for (const name of ['sessionActionKey', 'currentSessionAction', 'saveSessionAction', 'editSessionAction', 'deliveryKey', 'currentDelivery', 'deliveryDraftText', 'deliveryStopReason', 'deliveryOperation',
+    'selectDeliveryOperation', 'editDeliveryStopReason', 'deliveryImageRows', 'deliveryImageRefs', 'deliveryImagesReady', 'deliveryImagePreviews',
     'deliveryPayload', 'deliveryDigest', 'saveDelivery', 'validDeliveryReceipt', 'deliveryStatusName', 'deliveryOperationName', 'deliverySummary',
     'prepareDelivery', 'confirmDelivery', 'validDeliveryDispatchReceipt', 'deliveryWakeCode', 'deliveryImageCode', 'deliveryBlockedName', 'deliveryBlockedHint', 'dispatchDelivery', 'cancelDelivery', 'checkDeliveryStatus', 'prepareAgainDelivery',
-    'recreateFromStoppedDelivery', 'deliveryConfirmationView', 'resetLocate',
+    'recreateFromStoppedDelivery', 'deliveryConfirmationView', 'resetLocate', 'editLocateText', 'locateFromComposer', 'copyConversationDraftToDelivery',
     'stageLocateEvidence', 'readLocate']) g[name] = closure(name, g)
   const edit = (textValue = '  本次人类文字\r\nKeep Unicode 🧭 exactly  ', operation = 'continue') => {
     const current = g.currentDelivery()
-    g.sessionActionsRef.current = { ...g.sessionActionsRef.current, [current.key]: { ...current, text: textValue, operation, status: 'draft' } }
+    const action = g.currentSessionAction()
+    g.editSessionAction(action.key, 'text', textValue)
+    g.editSessionAction(action.key, 'operation', operation)
     return current.key
   }
   const bindImage = (overrides: any = {}) => {
     const current = g.currentDelivery(), epoch = current.epoch, item = { id: overrides.imageId || 'img-one', digest: overrides.digest || imageDigest, status: 'bound', stale: false,
       ...(overrides.src ? { src: overrides.src } : {}),
-      receipt: { imageId: overrides.imageId || 'img-one', digest: overrides.digest || imageDigest, seq: overrides.seq || 1, state: 'bound' } }
+      receipt: { imageId: overrides.imageId || 'img-one', digest: overrides.digest || imageDigest, seq: overrides.seq || 1, state: 'bound', target: current.target } }
     g.imageDraftsRef.current = { ...g.imageDraftsRef.current, [epoch]: { epoch, draftId: 'draft-one', selected: '', target: { ...current.target, project: { ...current.target.project } }, items: overrides.items || [item] } }
     return item
   }
@@ -111,6 +115,40 @@ describe('pre-delivery confirmation card UI contracts', () => {
     expect(elements.filter(node => node.tag === 'button').map(node => node.children[0])).toEqual(['DeliveryPrepare'])
     expect(content).not.toContain('DeliveryConfirm')
     expect(calls).toEqual([])
+  })
+
+  it('uses the existing chat draft only after an explicit copy, without changing the chat or sending', async () => {
+    const { g, draft, calls, navigations } = harness()
+    Object.assign(draft, { target: null, pending: null })
+    let query = ''
+    g.readLocate = () => { query = g.locateTextRef.current }
+    g.locateFromComposer()
+    expect(navigations).toEqual(['locate']); expect(g.locateTextRef.current).toBe(draft.draft); expect(query).toBe(''); expect(calls).toEqual([])
+    expect(g.currentDelivery()).toBeNull()
+    g.locateResultRef.current = located()
+    const copy = nodes(g.deliveryConfirmationView(true)).find(n => n.children?.includes('GoReuseConversationDraft') && n.tag === 'button')
+    copy.props.onClick()
+    expect(nodes(g.deliveryConfirmationView(true)).find(n => n.tag === 'textarea').props.value).toBe(draft.draft)
+    expect(g.composerRef.current).toBe(draft); expect(calls).toEqual([])
+    await g.prepareDelivery()
+    expect(calls.map(c => c.input.action)).toEqual(['prepare']); expect(calls[0].input.text).toBe(draft.draft)
+  })
+
+  it('blocks the entire delivery when one visible image is still local or bound elsewhere', async () => {
+    const { g, calls, edit, bindImage, minted } = harness()
+    const key = edit('Exact body with two attached images')
+    const valid = bindImage()
+    const foreign = { ...valid, id: 'elsewhere', receipt: { ...valid.receipt, imageId: 'elsewhere', target: { ...valid.receipt.target, sessionId: 'different-session' } } }
+    bindImage({ items: [valid, foreign] })
+    await g.prepareDelivery()
+    expect(calls).toEqual([]); expect(minted()).toBe(0)
+    expect(g.deliveries[key]).toMatchObject({ status: 'draft', error: 'DeliveryImagesNotReady' })
+    expect(nodes(g.deliveryConfirmationView()).find(n => n.tag === 'button' && n.children.includes('DeliveryPrepare')).props.disabled).toBe(true)
+    bindImage({ items: [valid] }); await g.prepareDelivery()
+    expect(calls[0].input.images).toEqual([{ imageId: 'img-one', digest: imageDigest, seq: 1 }])
+    bindImage({ items: [valid, { id: 'new-local-image', status: 'local' }] })
+    await g.confirmDelivery(key)
+    expect(calls.map(c => c.input.action)).toEqual(['prepare']); expect(g.deliveries[key].error).toBe('DeliveryContentChanged')
   })
 
   it('offers no confirmation surface without a unique exact location', () => {
@@ -137,6 +175,7 @@ describe('pre-delivery confirmation card UI contracts', () => {
     expect(entry.receipt.digest).toBe(deliveryDigest(calls[0].input))
     const view = g.deliveryConfirmationView(), elements = nodes(view)
     expect(JSON.stringify(view)).toContain('DeliveryConfirmSummary'); expect(JSON.stringify(view)).toContain('DeliveryConfirmHint')
+    expect(nodes(view).find(n => n.tag === 'details' && nodes(n).some(v => v.children?.includes('DeliveryBodyFull')))?.children[1].children[0]).toBe(calls[0].input.text)
     expect(elements.filter(node => node.tag === 'button').map(node => node.children[0])).toEqual(['DeliveryConfirm', 'DeliveryCancel'])
     expect(calls.map(value => value.path)).not.toContain('command'); expect(calls.map(value => value.path)).not.toContain('session-action')
   })
@@ -172,7 +211,7 @@ describe('pre-delivery confirmation card UI contracts', () => {
     const { g, calls, edit, bindImage } = harness()
     const key = edit('Body with one image'); bindImage(); await g.prepareDelivery()
     expect(calls[0].input.images).toHaveLength(1)
-    const extra = { id: 'img-two', digest: 'd'.repeat(64), status: 'bound', stale: false, receipt: { imageId: 'img-two', digest: 'd'.repeat(64), seq: 1, state: 'bound' } }
+    const extra = { id: 'img-two', digest: 'd'.repeat(64), status: 'bound', stale: false, receipt: { imageId: 'img-two', digest: 'd'.repeat(64), seq: 1, state: 'bound', target: g.currentDelivery().target } }
     bindImage({ items: [g.imageDraftsRef.current['epoch-one'].items[0], extra] })
     await g.confirmDelivery(key)
     expect(calls).toHaveLength(1)

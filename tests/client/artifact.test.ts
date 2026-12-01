@@ -11,7 +11,7 @@ const styles = readFileSync('src/client/workspace-style.ts', 'utf8')
 // --dsh-frame-top-clearance variable is layout-owned, not an invented color token.
 const verifiedTokens = new Set([
   '--dsw-alias-bg-base', '--dsw-alias-bg-layer-1', '--dsw-alias-bg-layer-2',
-  '--dsw-alias-border-l1', '--dsw-alias-label-primary', '--dsw-alias-label-secondary',
+  '--dsw-alias-border-l1', '--dsw-alias-border-l2', '--dsw-alias-label-primary', '--dsw-alias-label-secondary',
   '--dsw-alias-state-error-primary',
 ])
 
@@ -96,9 +96,13 @@ describe('KANBAN-WORKSPACE-DESIGN v1 built client contract (not visual proof)', 
     expect(artifact).not.toMatch(/__ModuleLoader__\s*=|require\(['"](?:react-dom|@deepseek-ai\/dsh-client)/)
   })
 
-  it('uses only verified theme tokens in index, workspace styles, and the actual artifact', () => {
+  it('uses verified Host theme tokens with only the palette scoped to the Go workspace', () => {
+    const palette = ['--saw-accent:#185D4A;', '--saw-on-accent:#fff;', '--saw-selection:light-dark(#E9F3EE,#244035);', '--saw-selection-ink:light-dark(#134C3D,#BDE4D3);']
+    const shell = /\n\.saw\{[^}]*\}/
     for (const [name, content] of [['index', source], ['workspace styles', styles], ['artifact', artifact]] as const) {
-      expect(content, name).not.toMatch(/#[a-f\d]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\s*\(/i)
+      if (name !== 'index') for (const token of palette) expect(content.match(shell)?.[0], name).toContain(token)
+      const neutral = name === 'index' ? content : content.replace(shell, rule => palette.reduce((result, token) => result.replace(token, ''), rule))
+      expect(neutral, name).not.toMatch(/#[a-f\d]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\s*\(/i)
       const tokens = [...content.matchAll(/--dsw-[a-z\d-]+/g)].map(match => match[0])
       expect(tokens.length, name).toBeGreaterThan(0)
       for (const token of tokens) expect(verifiedTokens.has(token), `${name}:${token}`).toBe(true)
@@ -106,7 +110,7 @@ describe('KANBAN-WORKSPACE-DESIGN v1 built client contract (not visual proof)', 
     const colorDeclarations = [...styles.matchAll(/(?:^|[;{])\s*(?:color|background(?:-color)?|border(?:-(?:color|top|bottom|left|right|inline-start))?|outline(?:-color)?)\s*:\s*([^;}]+)/g)]
     expect(colorDeclarations.length).toBeGreaterThan(0)
     for (const declaration of colorDeclarations) {
-      expect(['0', 'transparent', 'inherit', '2px solid transparent'].includes(declaration[1]!) || declaration[1]!.includes('var(--dsw-alias-'), declaration[0]).toBe(true)
+      expect(['0', 'transparent', 'inherit', '2px solid transparent'].includes(declaration[1]!) || declaration[1]!.includes('var(--dsw-alias-') || /var\(--saw-(?:accent|on-accent|selection|selection-ink)\)/.test(declaration[1]!), declaration[0]).toBe(true)
     }
   })
 })

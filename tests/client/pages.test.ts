@@ -140,7 +140,7 @@ describe('KANBAN-WORKSPACE-DESIGN v1 source contracts (not visual proof)', () =>
     contains(open, ['setDetailId(item.id)', 'readDetail(item.id)'])
     expect(open).not.toMatch(/updateComposer|saveComposer|target\s*:|supplement\(/)
     contains(section('supplement'), ['composerRef.current.pending', 'draftEpochRef.current !== epochRef.current', 'updateComposer({ target: { id: item.id', "navigatePrimary('chat')", 'inputRef.current?.focus()'])
-    contains(workspace, ["className: 'saw-chip'", "tr('SupplementTo')", 'composer.target.title', "button('×', () => updateComposer({ target: null })", "'aria-label': tr('CancelTarget')", "button(tr('Supplement'), () => supplement(card)", "button(tr('Supplement'), () => supplement(item)"])
+    contains(workspace, ["className: 'saw-chip'", "tr('SupplementTo')", 'composer.target?.title', 'title: composerCaption', "button('×', () => updateComposer({ target: null })", "'aria-label': tr('CancelTarget')", "button(tr('Supplement'), () => supplement(card)", "button(tr('Supplement'), () => supplement(item)"])
   })
 
   it('reads stable conversation cursors, merges by id/seq, and preserves visible history on cursor errors', () => {
@@ -153,12 +153,13 @@ describe('KANBAN-WORKSPACE-DESIGN v1 source contracts (not visual proof)', () =>
   })
 
   it('keeps decisions in main work and an independent full conversation with explicit history controls', () => {
-    contains(workspace, ["React.useState('history')", 'setActivityView(view)', "activityView === 'briefing' ? briefingView()", "tr('DeskTitle')", "'BackToDesk' : 'HistoryShort'", "React.useState('overview')"])
+    contains(workspace, ["React.useState('history')", 'setActivityView(view)', "activityView === 'briefing' ? briefingView()", "tr('DeskTitle')", "'BackToDesk' : 'HistoryShort'", "React.useState('chat')"])
     expect(workspace).not.toMatch(/saw-activity-tabs|tr\('BriefingVersion'\)|tr\('BriefingScope'\)|tr\('BriefingRecordHint'\)|tr\('NoStructuredDecisions'\)/)
     contains(section('workDecisions'), ['desk.actions.map(decisionView)', 'desk.moreActions', '(desk.actionTotal ?? 0) > 0'])
     contains(section('briefingView'), ['desk.records.map(recordView)', 'desk.moreRecords', 'newReplies && latestAssistant', "tr('ChatIntro')"])
     expect(section('briefingView')).not.toMatch(/currentMessages|message\.text|askConfirm\(|sessionWorkPreview\(|workDecisions\(|desk\.actions\.map/)
-    contains(section('decisionView'), ["entry.kind === 'plan'", 'openPlan(data)', "entry.kind === 'approval' ? 'approvals' : 'overview'", "'ReadAndAnswer'", "'ReviewPlan'"])
+    contains(section('decisionView'), ["entry.kind === 'plan'", 'openDecision(entry)', "'ReadAndAnswer'", "'ReviewPlan'"])
+    contains(section('openDecision'), ["entry.kind === 'plan'", 'openPlan(entry.data)', "entry.kind === 'approval' ? 'approvals' : 'overview'", "openSystem('decisions-home', entry.id)"])
     expect(section('decisionView')).not.toMatch(/askConfirm|call\(/)
     contains(workspace, ['reviewingPlan ? admissionView(reviewingPlan)', "className: 'saw-inspector'", "rows: 2", "composer.intent === 'new-task' ? 'GeneratePlan' : 'Send'", "tr('PlanMode')", "tr('AskMode')", "workerExecution === false ? 'PlanningOnly' : 'ExecutionUnknown'"])
     contains(section('showAllTasks'), ["changeFilter('', '')", "navigatePrimary('board')"])

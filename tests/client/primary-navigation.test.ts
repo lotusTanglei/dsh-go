@@ -52,7 +52,9 @@ describe('peer primary-view navigation without hidden sends or draft retargeting
     const choices: string[] = []
     const view = closure('primaryNavigation', { h, tr: (key: string) => key, newReplies: 2, primaryTab: 'chat', button: (label: string, click: any, disabled: boolean, props: any) => h('button', { ...props, disabled, onClick: click }, label), navigatePrimary: (tab: string) => choices.push(tab) })()
     const buttons = nodes(view).filter(row => row.tag === 'button')
-    expect(view.props['aria-label']).toBe('WorkspaceView'); expect(buttons).toHaveLength(5)
+    expect(view.props['aria-label']).toBe('WorkspaceView'); expect(buttons).toHaveLength(6)
+    expect(buttons.map(row => row.props.key)).toEqual(['chat', 'overview', 'board', 'decisions-home', 'projects', 'settings'])
+    expect(nodes(view).find(row => row.props.className === 'saw-nav-settings').children[0].props.key).toBe('settings')
     const dialogue = buttons.find(row => row.props.key === 'chat')!
     expect(dialogue.children[1].children[0]).toBe('DeskTitle •'); expect(dialogue.children[0].props['aria-hidden']).toBe(true); expect(dialogue.props['aria-current']).toBe('page')
     dialogue.props.onClick(); buttons.find(row => row.props.key === 'settings')!.props.onClick()

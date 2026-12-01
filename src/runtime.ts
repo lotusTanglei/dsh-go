@@ -156,7 +156,8 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
   const isolated = new IsolatedShell()
   /** Final-report waiters for the L1 self-composed Agent path (the spawn path uses activation.result). */
   const workerCompletions = new Map<string, (report: unknown) => void>()
-  const hostDefaultModel = ctx.agentDefaultModel ?? (ctx.get ? ctx.get('agentDefaultModel') : undefined)
+  // Cordis guards direct service properties; optional capabilities must use get first.
+  const hostDefaultModel = ctx.get ? ctx.get('agentDefaultModel') : ctx.agentDefaultModel
   const agentHost: WorkerAgentHost = {
     agents: ctx.agents, agentPresets: ctx.agentPresets,
     ...(hostDefaultModel && typeof hostDefaultModel.currentSelection === 'function' ? { agentDefaultModel: hostDefaultModel } : {}),
@@ -298,19 +299,31 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     }
   }
 
-  async function startAssignment(id: string) {
+  // The Router and the pump share this claim; neither prepares the same L2 copy twice.
+  const assignmentStarts = new Map<string, Promise<unknown>>()
+  async function startAssignment(id: string): Promise<{ ok: boolean; code: string; reason?: string; assignmentId?: string }> {
     if (disposed || config.paused || engine.paused()) return { ok: false, code: 'SA_PAUSED' }
-    const production = !testAdapter
-    // The one production boundary decision: without probe evidence no Worker is
-    // launched, and no Ticket/Assignment row is touched.
-    if (production && !boundary.allowed) return { ok: false, code: 'SA_EXECUTION_BOUNDARY_UNVERIFIED', reason: boundary.reason }
-    const ticket = ticketFor(id)
+    if (!testAdapter && !boundary.allowed) return { ok: false, code: 'SA_EXECUTION_BOUNDARY_UNVERIFIED', reason: boundary.reason }
+    if (assignmentStarts.has(id)) return { ok: true, code: 'SA_QUEUED' }
+    const task = Promise.resolve().then(() => startAssignmentOnce(id))
+    assignmentStarts.set(id, task)
+    try { return await task } finally { assignmentStarts.delete(id) }
+  }
+  function assignmentBlock(ticket: Row, id: string) {
+    if (disposed || config.paused || engine.paused()) return { ok: false, code: 'SA_PAUSED' }
     if (ticket.state !== 'open') return { ok: false, code: 'SA_TICKET_NOT_OPEN' }
     if (!mandateValid(ticket) || !hasSubscription(ticket) || !approvalsReady(id)) return { ok: false, code: 'SA_TICKET_NOT_ELIGIBLE' }
     if (store.repos.assignment.all().filter(row => row.state === 'running').length >= config.maxWorkers) {
       if (!store.repos.audit.all().some(row => row.action === 'assignment_queued' && row.ticket_id === id)) audit('assignment_queued', { reason: 'capacity' }, id)
       return { ok: true, code: 'SA_QUEUED' }
     }
+  }
+  async function startAssignmentOnce(id: string) {
+    if (disposed || config.paused || engine.paused()) return { ok: false, code: 'SA_PAUSED' }
+    const production = !testAdapter
+    const ticket = ticketFor(id)
+    const blocked = assignmentBlock(ticket, id)
+    if (blocked) return blocked
     const attempts = store.repos.assignment.all().filter(row => row.ticket_id === id).length
     if (attempts > config.maxRetries) {
       store.repos.ticket.updateByState(id, 'open', 'ended', { ended_at: Date.now(), ended_by: 'executor', outcome: 'failed', updated_at: Date.now() })
@@ -327,6 +340,9 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         audit('worker_copy_failed', { code: reason }, id)
         return { ok: false, code: 'SA_WORKDIR_PREPARE_FAILED', reason }
       }
+      // Copy preparation yields: capacity, stop, pause and mandate can all change meanwhile.
+      const changed = assignmentBlock(ticketFor(id), id)
+      if (changed) return changed
     }
     const assignment = { id: assignmentId(randomUUID()), ticketId: ticketId(id), sessionId: randomUUID() }
     store.transaction(() => {
@@ -347,10 +363,18 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         signal: controller.signal,
         ...(correction ? { correction: `One correction attempt: submit a complete structured report for every acceptance criterion. Fix: ${(correction.errors ?? []).join('; ')}` } : {}),
       }
+      const assertCurrent = (beforePrompt = false) => {
+        const current = ticketFor(id)
+        if (disposed || current.current_assignment !== assignment.id || store.repos.assignment.get(assignment.id)?.state !== 'running'
+          || (beforePrompt ? current.state !== 'running' || config.paused || engine.paused() : !['running', 'waiting_human'].includes(String(current.state)))) {
+          throw Object.assign(new Error('Worker start revoked'), { code: 'SA_WORKER_START_REVOKED' })
+        }
+      }
       const worker: WorkerHandle = production
-        ? await startAgentWorker({ ...workerInput, boundaryAllowed: boundary.allowed }, agentHost)
+        ? await startAgentWorker({ ...workerInput, boundaryAllowed: boundary.allowed, assertCurrent: () => assertCurrent(true) }, agentHost)
         : await startWorker(workerInput, spawner)
       createdWorker = worker
+      if (production) assertCurrent()
       workers.set(assignment.id, worker)
       if (production) {
         const agentWorker = worker as AgentWorkerHandle
@@ -424,10 +448,22 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     }
     audit('approval_delivery_completed', { approvalId }, id)
   }
-  let pumping = false
+  let pumping = false, pumpRequested = false
+  let pumpWake: ReturnType<typeof setImmediate> | undefined
+  // Called after a durable admission. Coalesce signals, but don't lose one that
+  // arrives during a busy pass, and never make approval wait for Host I/O.
+  function requestPump() {
+    if (disposed) return
+    pumpRequested = true
+    if (pumping || pumpWake !== undefined) return
+    pumpWake = setImmediate(() => {
+      pumpWake = undefined
+      if (!disposed && pumpRequested) track(pump())
+    })
+  }
   async function pump() {
     if (disposed || pumping) return
-    pumping = true
+    pumping = true; pumpRequested = false
     try {
       await workspace?.recover()
       if (config.paused || engine.paused()) { await engine.drainOutbox(); return }
@@ -441,7 +477,10 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       await engine.drainOutbox()
       await watchdog.tick()
       heartbeat = Date.now()
-    } finally { pumping = false }
+    } finally {
+      pumping = false
+      if (pumpRequested) requestPump()
+    }
   }
   const watchdog = createWatchdog({
     sessionQuery: ctx.sessionQuery,
@@ -691,8 +730,8 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       const sessionId = record.target.sessionId
       if (disposed) return { state: 'blocked', code: 'delivery_unavailable' }
       if (ctx.agents.get(sessionId)) { audit('delivery_wake', { sessionId, wakeId, confirmationId: record.confirmationId, outcome: 'already-live' }); return { state: 'live' } }
-      const resume = ctx.agents.resume
-      if (typeof resume !== 'function') return wakeBlocked(record, wakeId, 'delivery_wake_unavailable')
+      const agents = ctx.agents
+      if (typeof agents.resume !== 'function') return wakeBlocked(record, wakeId, 'delivery_wake_unavailable')
       if (ctx.get && ctx.get('sessionPersistence') === undefined) return wakeBlocked(record, wakeId, 'delivery_wake_unavailable')
       let composition: Awaited<ReturnType<typeof readWakeComposition>>
       try { composition = await readWakeComposition(sessionId) } catch (error) { return wakeBlocked(record, wakeId, 'delivery_wake_failed', error) }
@@ -706,7 +745,8 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         get provider() { return currentDefault()?.provider }, get model() { return currentDefault()?.model }, get reasoningEffort() { return currentDefault()?.reasoningEffort },
       } : undefined
       let handle: any
-      try { handle = await resume({ resumeSessionId: sessionId, ...(agentOptions === undefined ? {} : { agentOptions }), ...(setup === undefined ? {} : { setup }) }) }
+      // Keep the Cordis service receiver: AgentRegistry.resume reads its traced context.
+      try { handle = await agents.resume({ resumeSessionId: sessionId, ...(agentOptions === undefined ? {} : { agentOptions }), ...(setup === undefined ? {} : { setup }) }) }
       catch (error) { return wakeBlocked(record, wakeId, wakeErrorCode(error), error) }
       const agent = handle?.agent
       const live = ctx.agents.get(sessionId)
@@ -812,7 +852,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
           if (!Array.isArray(imageRefs) || !imageRefs.every((image: DeliveryImageReference) => image && typeof image.imageId === 'string' && typeof image.digest === 'string' && /^[a-f0-9]{64}$/.test(image.digest))) return { state: 'blocked', code: 'delivery_image_original_changed' }
           const capability = await targetImageCapability(record.target.sessionId)
           if (capability !== 'supported') return { state: 'blocked', code: 'delivery_image_model_unsupported' }
-          const attachments = ctx.attachments ?? (ctx.get ? ctx.get('attachments') : undefined)
+          const attachments = ctx.get ? ctx.get('attachments') : ctx.attachments
           if (!attachments || typeof attachments.saveImage !== 'function') return { state: 'blocked', code: 'delivery_image_attachment_unavailable' }
           let material: Awaited<ReturnType<NonNullable<typeof images>['materialize']>>
           try {
@@ -880,7 +920,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     // settled projection. Cold targets are never woken, open calls stay in the original waterfall, and
     // the Host boolean means admission of the reply — never completion, approval or durable settlement.
     /** Installed Host answer service, read lazily so an older installation degrades to explicit block. */
-    const hostUserQuestions = (): RuntimeContext['userQuestions'] => ctx.userQuestions ?? (ctx.get ? ctx.get('userQuestions') : undefined)
+    const hostUserQuestions = (): RuntimeContext['userQuestions'] => ctx.get ? ctx.get('userQuestions') : ctx.userQuestions
     /** Read the bounded timed-question projection; only `active` leaves this callback. */
     const questionSnapshot = (sessionId: string, binding: Readonly<SessionTargetBinding>, signal?: AbortSignal) => {
       if (!ctx.sessionQuery.inspectSession || !ctx.sessionProjections || !ctx.remoteAccess?.allows({ kind: 'session', id: sessionId })) throw new WorkspaceError('session_decision_projection_unavailable', 503)
@@ -1179,7 +1219,13 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       async cancelCommand(input: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.cancelCommand(input) },
       async commandStatus(input: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.commandStatus(input) },
       async reviseAdmission(input: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.reviseAdmission(input) },
-      async admission(input: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.decideAdmission(input) },
+      async admission(input: any) {
+        await ready
+        if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 })
+        const receipt = await workspace.decideAdmission(input)
+        if (boundary.allowed && receipt.state === 'consumed' && receipt.ticketId) requestPump()
+        return receipt
+      },
       async sessionWork(input: { action: 'list' | 'set-included' | 'projects' | 'set-project-included'; epoch: string; view?: 'included' | 'excluded'; cursor?: string; limit?: number; projectKey?: string; projectId?: string; sessionId?: string; included?: boolean; revision?: string }) {
         await ready
         if (!workspace || !sessionWork || disposed) throw Object.assign(new Error('session_work_unavailable'), { code: 'session_work_unavailable', status: 503 })
@@ -1331,9 +1377,12 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     },
     async dispose() {
       disposed = true; clearInterval(timer); controller.abort()
+      pumpRequested = false
+      if (pumpWake !== undefined) clearImmediate(pumpWake)
       isolated.killAll()
       await ready.catch(() => {})
       await sources.stopAll()
+      await Promise.allSettled(assignmentStarts.values())
       await Promise.allSettled([...workers.values()].map(worker => worker.dispose()))
       await Promise.allSettled([...tasks])
       // Wake handles are ours: releasing them closes the write handle and returns the Session to cold

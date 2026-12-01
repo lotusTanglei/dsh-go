@@ -101,13 +101,14 @@ describe('read-only conversation work UI closures', () => {
   })
 
   it('refreshes only after a confirmed membership receipt, without optimistic preview edits or controls', async () => {
-    const calls: any[] = [], pages = { current: { included: {} } }, notices: string[] = []
-    const change = closure('setSessionIncluded', { epochRef: { current: 'epoch' }, sessionWorkBusyRef: { current: false }, sessionWorkGeneration: { current: 0 }, sessionWorkPagesRef: pages, alive: { current: true }, excludedOpenRef: { current: true }, tr,
+    const calls: any[] = [], pages = { current: { included: {} } }, notices: string[] = [], revokedScopeRevision = { current: null }
+    const change = closure('setSessionIncluded', { revokedScopeRevision, epochRef: { current: 'epoch' }, sessionWorkBusyRef: { current: false }, sessionWorkGeneration: { current: 0 }, sessionWorkPagesRef: pages, alive: { current: true }, excludedOpenRef: { current: true }, tr,
       setSessionWorkBusy() {}, setSessionWorkError() {}, setSessionWorkPages() {}, setNotice: (v: string) => notices.push(v), poke: { current: () => calls.push('preview') },
       readSessionWork: async (view: string) => calls.push(view), call: async (path: string, input: any) => { calls.push(path); return { sessionId: input.sessionId, included: input.included } },
     })
     await change({ sessionId: 'one' }, true, 'r1')
     expect(calls).toEqual(['session-work', 'preview', 'included', 'excluded']); expect(notices).toEqual(['SessionWorkRestored'])
+    expect(revokedScopeRevision.current).toBe('r1')
     expect(pages.current).toEqual({})
   })
 })
