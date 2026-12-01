@@ -16,7 +16,7 @@
 - 不要往 `root` slot 注册：会以"后来的注册优先级更高"顶掉框架自己的座位。
 - 不能依赖任何 URL 路由：面板选择状态在 client 端 store 里，没有 `history.pushState`。
 
-**样式**：用主题 token，禁止硬编码颜色。`--dsw-alias-bg-base/-layer-1/-layer-2`、`--dsw-alias-border-l1/l2`、`--dsw-alias-label-primary/secondary`、`--dsw-alias-state-{success,warn,error}-primary`、`--dsw-specific-sidebar-fill`。深浅色通过 `body[data-ds-dark-theme]` 切换，token 会自动跟随。
+**样式**：中性底色、文字和边框使用宿主主题 token，不另造整套主题。D「对话优先」唯一的配色补充限于 Go 工作台：深绿 `#185D4A` 用于主操作，浅绿 `#E9F3EE` 用于亮色选中态；暗色选中态及其文字色随宿主色彩方案切换。`--dsw-alias-bg-base/-layer-1/-layer-2`、`--dsw-alias-border-l1/l2`、`--dsw-alias-label-primary/secondary`、`--dsw-alias-state-{success,warn,error}-primary`、`--dsw-specific-sidebar-fill`。深浅色通过 `body[data-ds-dark-theme]` 切换，token 会自动跟随。
 
 ---
 

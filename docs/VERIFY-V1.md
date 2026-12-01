@@ -2,9 +2,9 @@
 
 日期：2026-11-25。对应工单 [#11](https://github.com/lotusTanglei/dsh-go/issues/11)、边界 [SCOPE-V1](SCOPE-V1.md) §6。
 
-**结论：代码与自动证据已完成，v1 尚未验收。** 还差三类证据：真实 Desktop Host 探针、你本人实图+点击、真实模型调用。缺任一不算 v1 完成。
+**最新结论（2026-11-29）：候选的自动门禁和隔离 Web Host 演练已通过；v1 尚未封板。** Desktop 点验、接入真实模型后的阶段调用/看图和 Worker 往返尚未验收。当前候选证据与集中点验清单见 §6。
 
-## 1. 自动门禁（当前 HEAD）
+## 1. 原始提交的自动门禁（2026-11-25 基线）
 
 | 项 | 结果 | 说明 |
 |---|---|---|
@@ -31,9 +31,9 @@
 | #8 | 待决策接真实投影（timed 问题回答经 Host gate；legacy/通用审批标未覆盖） | 同上 |
 | #10 | L1 自建票根 Agent + L2 sandbox-exec 进程树约束 + 每票工作副本 | 探针 18/18 + 合同测试 |
 
-## 3. 未验证（v1 不能宣称完成的原因）
+## 3. v1 封板仍需确认的项目
 
-### 3.1 真实 Desktop Host（需要你授权在真实 DSH 里跑一次）
+### 3.1 真实 Desktop Host（隔离 Web Host 演练不替代）
 
 - 真实会话一次继续、一次停止的持久回执。
 - 真实 cold 会话唤醒（resume 往返、preset 挂载、写锁冲突）。
@@ -69,6 +69,31 @@ npm pack --dry-run
 
 1. 本文件 §3.2 由你本人实图+点击确认。
 2. 本文件 §3.1 的探针在真实 Host 上有可复现回执。
-3. 本文件 §1 的自动门禁在当前 HEAD 重跑全绿。
+3. 同一待验版本重跑 §4 的自动门禁全绿；当前工作树候选的记录见 §6。
 
 在此之前，任何“v1 完成”“生产就绪”的表述都不成立。
+
+## 6. 2026-11-29 候选复验（无发布）
+
+候选基线 `HEAD 67c727f` + [本轮源码与测试差异](<../.probe/go-v1-1JHPwQVa/evidence/rc-source-verified.patch>)，SHA-256 `eb55c26de10e10945be5b12eff6096986e3023ff7245825990279fb48cb21b3a`。以安装版 DSH 0.2.2-rc.5、Node 24.21.0 在独立 Web profile 中复验；全部为自建会话、合成数据和确定性本地模型替身。未读取或替换日常 profile/会话/凭据，未调用外部模型；测试 Host 已退出。[产物校验值](<../.probe/go-v1-1JHPwQVa/evidence/rc-digests.txt>)和以下探针回执保存在本机工作区的忽略目录，不随包发布。本文回填不改变候选构建。
+
+| 验证项 | 结果与证据边界 |
+|---|---|
+| 构建、类型检查、全量测试 | 干净构建、类型检查通过；[Vitest 77 文件 / 1,535 项](<../.probe/go-v1-1JHPwQVa/evidence/rc-verified-vitest.log#L92-L93>)及[独立领域测试 1 项](<../.probe/go-v1-1JHPwQVa/evidence/rc-verified-domain.log>)全过。 |
+| 本机隔离与包 | [本机隔离 18/18](<../.probe/go-v1-1JHPwQVa/evidence/rc-isolation.json>)；[离线实打包](<../.probe/go-v1-1JHPwQVa/evidence/rc-pack.json>) 183 项，运行入口及客户端匹配构建。[Host 加载回执](<../.probe/go-v1-1JHPwQVa/evidence/host-smoke-rc.json>)确认三角色正常，实际提供当前客户端工厂；不等于浏览器渲染。10 个历史开发探针导出仍未进包，不阻断此次本地加载，不能据此宣布发行包就绪。 |
+| 管理范围 | 自建会话[排除](<../.probe/go-v1-1JHPwQVa/evidence/host-scope-rc.json>)、[重启后仍排除并恢复](<../.probe/go-v1-1JHPwQVa/evidence/host-restart-rc.json>)。[真实 Host 项目注册与排除](<../.probe/go-v1-1JHPwQVa/evidence/host-scope-project.json>)核对同目录但未加入项目的会话不误归组、项目排除不停止会话、子会话不能绕过。[重启回执](<../.probe/go-v1-1JHPwQVa/evidence/host-restart-project.json>)确认成员关系与排除保持，恢复不自动唤醒。 |
+| 会话投递与写锁 | [继续与停止](<../.probe/go-v1-1JHPwQVa/evidence/host-delivery-rc.json>)分别有持久收件和同 ID 查得的 `turn-aborted`。[冷唤醒](<../.probe/go-v1-1JHPwQVa/evidence/host-cold-rc.json>)保留原 Session ID、preset 与模型路由。[安装版 Web Host 写锁反例](<../.probe/go-v1-1JHPwQVa/evidence/host-cold-lock2.json>)确认被另一个写句柄占用时返回 `delivery_wake_conflict`，不新增目标事件或模型调用；解锁后旧 ID 仍返回同一终态，重新显式确认才唤醒并持久投递一次。不是 Desktop 点验回执。 |
+| 原图、阶段模型与待决策 | [原图与阶段回执](<../.probe/go-v1-1JHPwQVa/evidence/host-delivery-rc.json>)核对了原图 SHA、目标持久图片块、模型替身收到图片，以及定位阶段的路由/窗口披露；**不算真实看图或真实 provider 用量**。[Timed 回答](<../.probe/go-v1-1JHPwQVa/evidence/host-timed-rc.json>)走已安装 Host，分别拿到 Go 受理和 Host 持久结算。 |
+| Worker | [同候选独立回执](<../.probe/go-v1-1JHPwQVa/evidence/host-worker-rc.json>)证明合成审批经正常调度启动真实 Host Worker，随后结构化报告落地、工作台接口可读。采用默认巡检配置，审批到启动从[修前单次 59,795 ms](<../.probe/go-v1-1JHPwQVa/evidence/host-worker-default.json#L31-L52>)降至[修后单次 84 ms](<../.probe/go-v1-1JHPwQVa/evidence/host-worker-rc.json#L31-L52>)，批准回执 5 ms；不承诺生产时延，不算真人批准或真实模型完成任务。 |
+
+本轮修复：保留了 Cordis 启动修复；冷唤醒保持 Host 方法接收者；独立唤醒派工而不等待审批请求，仍保留隔离、容量与停止校验；超管对话可进入定位、绑定图片、查看完整正文并原位确认，不自动投递，不静默漏掉未绑定图片。
+
+[首次写锁探针](<../.probe/go-v1-1JHPwQVa/evidence/host-cold-lock.json>)误把同一消息 ID 的入队事件和用户消息事件合计为两次投递；复跑改为分别核对一次入队、一次持久用户消息及一次模型输入。只改验收夹具，未改候选。
+
+### 一次集中点验
+
+本机已备好 [Desktop 点验包](<../.probe/go-v1-1JHPwQVa/go-v1-desktop-kit-rc.zip>) 和 [操作清单](<../.probe/go-v1-1JHPwQVa/desktop-acceptance/START-HERE.md>)。从实际压缩包解压，在独立测试 home 生成包外状态路径和合成项目，重跑隔离 18/18；核对候选产物不变。见 [准备回执](<../.probe/go-v1-1JHPwQVa/evidence/desktop-kit-preflight.json>)。另以一套全新的独立 Web profile 直接加载该包生成的 bundle，不覆盖 Go 配置：[加载回执](<../.probe/go-v1-K4ruznpN/evidence/host-smoke-kit.json>)确认数据库落在脚本生成的状态目录、健康接口接受本机隔离收据、三个角色及 timed 测试 preset 均可用，客户端与冻结候选一致。这是加载检查，未安装 Desktop、未调用真实模型、未代替真人点验。
+
+1. 用独立 Desktop 测试环境加载同一候选，Go 的数据路径全部重定向到该环境。不修改日常 profile、不复用日常账号或会话。若本机只能使用日常 Desktop profile，改用单独测试账户或测试机。给测试环境配置专用、支持视觉的真实模型；凭据只在本机产品配置中管理，不进仓库、回执或聊天。
+2. 在「超管对话」用合成正文与一张 PNG：查找已有会话 → 核对目标、完整正文和图片 → 确认并投递。让目标模型读出**正文未透露**的图片标记；在同一窗口验继续、真实中止、冷唤醒和写锁冲突，并记录真实阶段调用的路由、用量及回执。用专用测试票由本人批准一次 Worker，查看结构化报告；同时核对 timed 问答与 Go 审批的待决策呈现。
+3. 按 §3.2 点验工作概览、项目/事项、待决策、超管对话与设置中的管理范围、阶段模型；主路径用窄屏点一次。补截图和实名点验结果前，不打 v1 标签、不发布。

@@ -25,7 +25,7 @@
 ## 自动门禁
 
 ```sh
-pnpm -s build && pnpm -s typecheck && pnpm -s vitest run   # 1529 tests / 77 files
+pnpm -s build && pnpm -s typecheck && pnpm -s vitest run   # 1537 tests / 77 files
 node probes/worker-isolation/run.mjs                        # 隔离探针，18/18
 npm pack --dry-run                                           # 包内容校验
 ```
