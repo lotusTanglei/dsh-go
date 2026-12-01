@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "probeVersion": 1,
-  "createdAt": "2026-11-24T18:02:43.101Z",
+  "createdAt": "2026-12-01T13:30:50.829Z",
   "ok": true,
   "platform": "darwin",
   "host": {
-    "macOS": "27.0.1",
+    "macOS": "27.2.1",
     "node": "v22.23.1",
     "sandboxExec": {
       "path": "/usr/bin/sandbox-exec",
-      "sha256": "58839ef01b4eef8aac0d2aa8f9d1c074ae45aafe3533965b030672450064acc8"
+      "sha256": "10cf4a46a575e4747d2419cf343800db0d11ae6e6e9b8415998d3d8f336b2a92"
     }
   },
   "profile": {
