@@ -4,57 +4,58 @@ import { createGoDecisions } from './go-decisions.js'
 import { createGoProjects } from './go-projects.js'
 
 /** Serialized by the client builder. Every runtime helper is local or explicitly supplied. */
-/**
- * Safe Markdown subset for durable coordinator replies: bold, inline code,
- * fenced code and flat bullet/numbered lists. Nothing is ever parsed as HTML;
- * every literal character stays a text node and unknown syntax stays verbatim.
- */
-function markdownView(h: any, text: string): any[] {
-  const inline = (value: string): any[] => {
-    const parts: any[] = []
-    const token = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g
-    let cursor = 0
-    let match: RegExpExecArray | null
-    while ((match = token.exec(value))) {
-      if (match.index > cursor) parts.push(value.slice(cursor, match.index))
-      const raw = match[0]
-      parts.push(raw.startsWith('**') ? h('strong', null, raw.slice(2, -2)) : h('code', null, raw.slice(1, -1)))
-      cursor = match.index + raw.length
-    }
-    if (cursor < value.length) parts.push(value.slice(cursor))
-    return parts
-  }
-  const bullet = /^\s*[-*]\s+/
-  const numbered = /^\s*\d+\.\s+/
-  const blocks: any[] = []
-  const lines = text.split('\n')
-  for (let index = 0; index < lines.length;) {
-    const line = lines[index] ?? ''
-    if (line.startsWith('```')) {
-      const code: string[] = []
-      index++
-      while (index < lines.length && !(lines[index] ?? '').startsWith('```')) { code.push(lines[index] ?? ''); index++ }
-      index++
-      blocks.push(h('pre', { className: 'saw-pre' }, h('code', null, code.join('\n'))))
-      continue
-    }
-    if (bullet.test(line) || numbered.test(line)) {
-      const pattern = bullet.test(line) ? bullet : numbered
-      const items: any[] = []
-      while (index < lines.length && pattern.test(lines[index] ?? '')) { items.push(h('li', null, ...inline((lines[index] ?? '').replace(pattern, '')))); index++ }
-      blocks.push(pattern === bullet ? h('ul', null, ...items) : h('ol', null, ...items))
-      continue
-    }
-    if (!line.trim()) { index++; continue }
-    const paragraph: string[] = []
-    while (index < lines.length && (lines[index] ?? '').trim() && !(lines[index] ?? '').startsWith('```') && !bullet.test(lines[index] ?? '') && !numbered.test(lines[index] ?? '')) { paragraph.push(lines[index] ?? ''); index++ }
-    blocks.push(h('p', null, ...paragraph.flatMap(part => inline(part))))
-  }
-  return blocks
-}
 
 export function createWorkspacePage(React: any, request: (path: string, body?: any, signal?: any) => Promise<any>, t: any, css: string, deskState = deriveDeskState, settingsFactory = createGoSettings, decisionsFactory = createGoDecisions, projectsFactory = createGoProjects) {
   const h = React.createElement
+  /**
+   * Safe Markdown subset for durable coordinator replies: bold, inline code,
+   * fenced code and flat bullet/numbered lists. Nothing is ever parsed as HTML;
+   * every literal character stays a text node and unknown syntax stays verbatim.
+   */
+  function markdownView(text: string): any[] {
+    const inline = (value: string): any[] => {
+      const parts: any[] = []
+      const token = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g
+      let cursor = 0
+      let match: RegExpExecArray | null
+      while ((match = token.exec(value))) {
+        if (match.index > cursor) parts.push(value.slice(cursor, match.index))
+        const raw = match[0]
+        parts.push(raw.startsWith('**') ? h('strong', null, raw.slice(2, -2)) : h('code', null, raw.slice(1, -1)))
+        cursor = match.index + raw.length
+      }
+      if (cursor < value.length) parts.push(value.slice(cursor))
+      return parts
+    }
+    const bullet = /^\s*[-*]\s+/
+    const numbered = /^\s*\d+\.\s+/
+    const blocks: any[] = []
+    const lines = text.split('\n')
+    for (let index = 0; index < lines.length;) {
+      const line = lines[index] ?? ''
+      if (line.startsWith('```')) {
+        const code: string[] = []
+        index++
+        while (index < lines.length && !(lines[index] ?? '').startsWith('```')) { code.push(lines[index] ?? ''); index++ }
+        index++
+        blocks.push(h('pre', { className: 'saw-pre' }, h('code', null, code.join('\n'))))
+        continue
+      }
+      if (bullet.test(line) || numbered.test(line)) {
+        const pattern = bullet.test(line) ? bullet : numbered
+        const items: any[] = []
+        while (index < lines.length && pattern.test(lines[index] ?? '')) { items.push(h('li', null, ...inline((lines[index] ?? '').replace(pattern, '')))); index++ }
+        blocks.push(pattern === bullet ? h('ul', null, ...items) : h('ol', null, ...items))
+        continue
+      }
+      if (!line.trim()) { index++; continue }
+      const paragraph: string[] = []
+      while (index < lines.length && (lines[index] ?? '').trim() && !(lines[index] ?? '').startsWith('```') && !bullet.test(lines[index] ?? '') && !numbered.test(lines[index] ?? '')) { paragraph.push(lines[index] ?? ''); index++ }
+      blocks.push(h('p', null, ...paragraph.flatMap(part => inline(part))))
+    }
+    return blocks
+  }
+
   const goSettings = settingsFactory(React, request, t), goDecisions = decisionsFactory(React, request, t), goProjects = projectsFactory(React, request, t)
   const columns = ['pending', 'running', 'waiting', 'ended']
   const tr = (key: string) => t(`w${key}`)
@@ -2176,10 +2177,10 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
             h('details', { className: 'saw-history-info' }, h('summary', null, tr('HistoryInfo')), h('p', { className: 'saw-meta' }, tr('HistoryRecordHint'))),
             currentMessages?.hasMore && currentMessages.nextBefore ? button(tr('OlderMessages'), () => { const node = messagesRef.current; if (node) historyAnchor.current = { epoch: historyEpoch, top: node.scrollTop, height: node.scrollHeight }; void readConversation(historyEpoch, currentMessages.nextBefore) }, historyBusy.current) : null,
             !currentMessages ? h('p', { className: 'saw-meta' }, historyError ? tr('HistoryUnavailable') : tr('Connecting')) : !array(currentMessages.items).length ? h('div', { className: 'saw-empty' }, h('h3', null, tr('StartHere')), h('p', null, tr('StartHint'))) : null,
-            ...array(currentMessages?.items).map((message: any) => h('article', { className: `saw-message saw-message-${message.kind}`, key: message.id }, h('div', { className: 'saw-message-head' }, h('strong', null, stateName(message.kind)), h('time', null, time(message.at))), message.kind === 'assistant' ? h('div', { className: 'saw-pre' }, ...markdownView(h, message.text)) : h('p', { className: 'saw-pre' }, message.text), message.stage ? h('details', { className: 'saw-message-technical' }, h('summary', null, tr('TechnicalDetails')), h('small', { className: 'saw-meta' }, `${tr('DeliveryStage')}: ${stateName(message.stage)}`)) : null)),
+            ...array(currentMessages?.items).map((message: any) => h('article', { className: `saw-message saw-message-${message.kind}`, key: message.id }, h('div', { className: 'saw-message-head' }, h('strong', null, stateName(message.kind)), h('time', null, time(message.at))), message.kind === 'assistant' ? h('div', { className: 'saw-pre' }, ...markdownView(message.text)) : h('p', { className: 'saw-pre' }, message.text), message.stage ? h('details', { className: 'saw-message-technical' }, h('summary', null, tr('TechnicalDetails')), h('small', { className: 'saw-meta' }, `${tr('DeliveryStage')}: ${stateName(message.stage)}`)) : null)),
             !archive && pendingPlans.length ? h('section', { className: 'saw-plan-references' }, h('h3', null, tr('GoPlansForReview')), ...pendingPlans.map(plan => button(displayTitle(plan.brief?.goal || tr('Untitled')), () => openPlan(plan), false, { key: plan.planId }))) : null)),
           planReview ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('ReviewPlan'), onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); setPlanReview('') } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('ReviewPlan')), button('×', () => setPlanReview(''), false, { ref: planFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, reviewingPlan ? admissionView(reviewingPlan) : h('p', null, tr('PlanChanged')))) : null,
-          replyOpen && latestAssistant ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('CoordinatorReplied'), onKeyDown: (e: any) => { if (e.key === 'Escape') { e.stopPropagation(); setReplyOpen(false) } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('CoordinatorReplied')), button('×', () => setReplyOpen(false), false, { ref: replyFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, h('div', { className: 'saw-pre' }, ...markdownView(h, latestAssistant.text)), h('small', { className: 'saw-meta' }, time(latestAssistant.at))), h('footer', { className: 'saw-detail-actions' }, button(tr('Reply'), () => { inspectorReturnToInput.current = true; setReplyOpen(false); replyToCoordinator() }, !!pendingRequest || !!composer.target || !!composer.draft.trim() || oldDraft, { title: tr('ReplyKeepsDraft') }))) : null))),
+          replyOpen && latestAssistant ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('CoordinatorReplied'), onKeyDown: (e: any) => { if (e.key === 'Escape') { e.stopPropagation(); setReplyOpen(false) } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('CoordinatorReplied')), button('×', () => setReplyOpen(false), false, { ref: replyFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, h('div', { className: 'saw-pre' }, ...markdownView(latestAssistant.text)), h('small', { className: 'saw-meta' }, time(latestAssistant.at))), h('footer', { className: 'saw-detail-actions' }, button(tr('Reply'), () => { inspectorReturnToInput.current = true; setReplyOpen(false); replyToCoordinator() }, !!pendingRequest || !!composer.target || !!composer.draft.trim() || oldDraft, { title: tr('ReplyKeepsDraft') }))) : null))),
       (system || Object.keys(goPanels).length) ? h('section', { className: 'saw-system saw-primary-panel', hidden: !system || chatSubmode, role: 'region', 'aria-labelledby': 'saw-primary-title', onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); backSystem() } } }, h('header', { className: 'saw-detail-head' }, h('h2', { id: 'saw-primary-title' }, tr(system === 'todo' ? 'Todo' : system === 'settings' ? 'Settings' : system === 'decisions-home' ? 'YourDecisions' : system === 'scope' ? 'ScopeManagement' : system === 'locate' ? 'LocateTitle' : system === 'images' ? 'ImageDraftTitle' : system === 'stage-models' ? 'GoStageModels' : system === 'decisions' ? 'GoBusinessQuestions' : 'System')), button(tr('BackToDesk'), backSystem, false, { ref: systemCloseRef, 'aria-label': tr('CloseSystem') })), scopeMutationBanner(), systemError ? h('div', { className: 'saw-error saw-banner' }, systemError, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => { void readSystem() })) : null, h('div', { className: 'saw-system-scroll' }, systemContent(),
         goPanels['stage-models'] ? h('div', { hidden: system !== 'stage-models' }, h(goSettings.StageModels, { epoch: workspace?.epoch || '', active: system === 'stage-models' })) : null,
         goPanels.decisions ? h('div', { hidden: system !== 'decisions' }, h(goDecisions.Decisions, { epoch: workspace?.epoch || '', active: system === 'decisions', located: sessionWork?.revision && Object.hasOwn(decisionLocations, viewRoute.id) && decisionLocations[viewRoute.id]?.revision === sessionWork.revision ? decisionLocations[viewRoute.id] : null })) : null)) : null,

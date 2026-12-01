@@ -47,7 +47,18 @@ export function createClientPlugin(React: any, dictionaries: Record<string, Reco
       function Icon() {
         return h('svg', { viewBox: '0 0 24 24', width: 20, height: 20, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, 'aria-hidden': true }, h('path', { d: 'M3 4h18v16H3zM8 4v16M13 4v16M18 4v16' }))
       }
-      const Page = workspaceFactory(React, request, t, styleFactory(), deskFactory, settingsFactory, decisionsFactory, projectsFactory)
+      const workspacePage = workspaceFactory(React, request, t, styleFactory(), deskFactory, settingsFactory, decisionsFactory, projectsFactory)
+      // A render-time failure inside the workspace must be visible, not a blank slot.
+      const Page = (props: any) => {
+        try {
+          const output = (workspacePage as any)(props)
+          if (output === null || output === undefined) return h('pre', { className: 'saw-error', style: { padding: 16, whiteSpace: 'pre-wrap' } }, 'Go 面板返回空\nprops: ' + JSON.stringify(Object.keys(props || {})))
+          return output
+        } catch (error: any) {
+          return h('pre', { className: 'saw-error', style: { padding: 16, whiteSpace: 'pre-wrap' } }, 'Go 面板渲染失败:\n' + String(error && (error.stack || error.message) || error))
+        }
+      }
+      Object.defineProperty(Page, 'name', { value: 'WorkspacePage' })
       ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: 'superagent', order: 100, label: () => t('title'), locale: NS }, Icon))
       ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'superagent', inject: () => ({}), locale: NS }, Page))
     },
