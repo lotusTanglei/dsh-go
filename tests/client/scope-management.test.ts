@@ -348,7 +348,7 @@ describe('hierarchical management scope UI closures', () => {
     nodes(entry).find(node => node.tag === 'button').props.onClick()
     expect(opened).toEqual(['scope'])
     expect(source).toContain("if (!tab || tab === 'scope' || tab === 'locate' || systemBusy.current) return")
-    expect(source).toContain("system === 'scope' ? 'ScopeManagement'")
+    expect(closure('pageTitle', { ...g, system: opened[0] })).toBe('ScopeManagement')
     for (const language of ['zh', 'en']) {
       const locale = JSON.parse(readFileSync(`locale/${language}.json`, 'utf8')).panel
       expect(locale.wScopeExcludeWarning).toBeTruthy(); expect(locale.wScopeRestoreWarning).toBeTruthy(); expect(locale.wScopeManagement).toBeTruthy()

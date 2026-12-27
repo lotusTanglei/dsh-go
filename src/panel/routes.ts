@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { relative, resolve, isAbsolute } from 'node:path'
 import { readBoard, boardTicket, approvalFingerprint } from './board.js'
 import type { BoardColumn } from './board.js'
+import type { ChatModelRequest } from '../workspace/chat-model.js'
 import { WorkspaceError } from '../workspace/commands.js'
 import { ConversationError } from '../workspace/conversation.js'
 import { validSessionAction } from '../workspace/session-actions.js'
@@ -17,6 +18,7 @@ import { approvalId } from '../domain/ids.js'
 import { transition as transitionTicket, type Ticket, type TicketBrief } from '../domain/ticket.js'
 import type { Store, TableRepo, Row } from '../store/index.js'
 import { redact } from '../store/index.js'
+import { validOutputPng } from '../workspace/local-outputs.js'
 
 /** Structural subset of the installed Connection service. No DSH package dependency is needed. */
 export interface PanelConnection {
@@ -49,11 +51,17 @@ export interface PanelConfig {
 /** Side effects that must be supplied by the owning runtime; routes never fake a successful action. */
 export interface PanelPorts {
   readonly workspace?: (input?: { cursor?: string; limit?: number; planId?: string }) => Promise<unknown>
+  /** Runtime-lifecycle WorkItems: list is read-only; draft/confirm/register never dispatch. */
+  readonly workItems?: (input?: { action?: 'list' | 'draft' | 'confirm' | 'register'; draft?: unknown; confirmation?: unknown; confirmationAction?: 'query' | 'execute'; confirmed?: boolean }) => Promise<unknown>
   readonly conversation?: (input: any) => Promise<unknown>
   readonly command?: (input: any) => Promise<unknown>
   readonly commandStatus?: (input: any) => Promise<unknown>
   readonly cancelCommand?: (input: any) => Promise<unknown>
   readonly admission?: (input: any) => Promise<unknown>
+  /** Owner-only review of a verified Agent report; status is read-only. */
+  readonly ticketReview?: (input: any) => Promise<unknown>
+  readonly workItemViews?: (input: any) => Promise<unknown>
+  readonly outputPreview?: (input: any) => Promise<any>
   readonly reviseAdmission?: (input: any) => Promise<unknown>
   readonly ownsTicketTransitions?: boolean
   readonly health?: () => unknown | Promise<unknown>
@@ -70,6 +78,7 @@ export interface PanelPorts {
   readonly delivery?: (input: any) => Promise<unknown>
   /** Bounded original-byte upload/preview and target binding; no model or delivery call. */
   readonly images?: (input: any) => Promise<unknown>
+  readonly chatModels?: (input: ChatModelRequest) => Promise<unknown>
   readonly stageModels?: (input: any) => Promise<unknown>
   readonly sessionDecision?: (input: any) => Promise<unknown>
   readonly configMutation?: (input: any) => Promise<unknown>
@@ -88,7 +97,7 @@ export interface PanelInstallation {
 }
 
 type Envelope = { ok: true; data: unknown } | { ok: false; code: string; error: { code: string; message: string }; message: string }
-const ROUTES = ['/workspace', '/conversation', '/command', '/command-status', '/command-cancel', '/admission', '/admission-revise', '/board', '/overview', '/tickets', '/ticket', '/threads', '/approvals', '/approval', '/ticket-action', '/health', '/settings', '/session-work', '/session-locate', '/session-action', '/delivery', '/images', '/stage-models', '/stage-locate', '/session-decision', '/config-mutation'] as const
+const ROUTES = ['/workspace', '/conversation', '/chat-model', '/command', '/command-status', '/command-cancel', '/admission', '/admission-revise', '/board', '/overview', '/tickets', '/ticket', '/threads', '/approvals', '/approval', '/ticket-action', '/health', '/settings', '/session-work', '/session-locate', '/session-action', '/delivery', '/images', '/stage-models', '/stage-locate', '/session-decision', '/config-mutation'] as const
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,199}$/
 const SAFE_LIMIT = 100
 
@@ -126,6 +135,95 @@ function sanitize(value: unknown, depth = 0): unknown {
   }
   return value
 }
+// Canonical version only: never surface a free-form build string or a guessed version.
+export function hostVersionValid(input: unknown): input is string {
+  return typeof input === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-(?:alpha|beta|rc|dev|preview)(?:[.-]\d{1,8})?)?$/.test(input)
+}
+const auditUuid = (value: unknown): value is string => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value)
+const auditRef = (value: unknown) => createHash('sha256').update('go-health-v1:').update(String(value)).digest('hex').slice(0, 16)
+const numberFact = (x: unknown): number | null => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0 ? x : null
+const diagnosticCode = (value: unknown, allowed: readonly string[], missing = 'unavailable') => typeof value === 'string' && allowed.includes(value) ? value : missing
+const auditStates: Record<string, string> = { prepared: 'pending', confirmed: 'confirmed', canceled: 'stopped', dispatching: 'unknown', recorded: 'pending', accepted: 'accepted', interrupted: 'stopped', blocked: 'blocked', dispatch_unknown: 'unknown' }
+type HealthEvent = { at: number; action: string; target: 'session' | 'ticket' | 'workspace'; source: string; state: string; ref: string; requestRef?: string; confirmationRef?: string; executionRef?: string; receiptRef?: string }
+// Read each durable fence independently. Never select message text, approval payloads, provider values or tool arguments.
+export function ownerLedger(store: Store) {
+  const events: HealthEvent[] = []
+  const authorization = { state: 'unverified', reason: 'requires_target_confirmation', pending: 0, approved: 0, denied: 0 }
+  const query = (sql: string) => store.db.prepare(sql).all()
+  const add = (event: HealthEvent) => { if (numberFact(event.at) && event.ref && event.state) events.push(event) }
+  for (const row of query('SELECT state, count(*) AS n FROM approval GROUP BY state')) {
+    if (row.state === 'pending' || row.state === 'approved' || row.state === 'denied') authorization[row.state] = Number(row.n)
+  }
+  for (const row of query('SELECT id, ticket_id, state, COALESCE(decided_at, created_at) AS at FROM approval ORDER BY at DESC, id DESC LIMIT 20')) {
+    const state = diagnosticCode(row.state, ['pending', 'approved', 'denied', 'expired'], '')
+    if (state) add({ at: Number(row.at), action: 'approval', target: row.ticket_id ? 'ticket' : 'workspace', source: 'approval', state: state === 'expired' ? 'stopped' : state, ref: auditRef(row.ticket_id ?? row.id), requestRef: auditRef(row.id), ...(state === 'pending' ? {} : { receiptRef: auditRef(row.id) }) })
+  }
+  for (const row of query('SELECT id, ticket_id, state, session_id, COALESCE(ended_at, started_at, created_at) AS at FROM assignment ORDER BY at DESC, id DESC LIMIT 20')) {
+    if (row.state !== 'running' && row.state !== 'ended') continue
+    add({ at: Number(row.at), action: 'execution', target: 'ticket', source: 'assignment', state: row.state, ref: auditRef(row.ticket_id), executionRef: auditRef(row.id) })
+  }
+  for (const row of query("SELECT id, at, action, ticket_id, CASE WHEN json_valid(detail) THEN json_extract(detail, '$.value.state') END AS review, CASE WHEN json_valid(detail) THEN json_extract(detail, '$.value.assignmentId') END AS assignment FROM audit WHERE action IN ('ticket.review_requested','ticket.review_decided') ORDER BY at DESC, id DESC LIMIT 20")) {
+    if (!row.ticket_id || typeof row.assignment !== 'string') continue
+    const state = ({ pending: 'review', accepted: 'approved', returned: 'returned', supplement_requested: 'supplement' } as Record<string,string>)[String(row.review)]
+    if (!state || !['review', 'approved', 'returned', 'supplement'].includes(state)) continue
+    add({ at: Number(row.at), action: 'review', source: 'audit', target: 'ticket', state, ref: auditRef(row.ticket_id), executionRef: auditRef(row.assignment), receiptRef: auditRef('audit:' + row.id) })
+  }
+  // There is no synthetic success for a recorded-only, malformed or unreconciled action.
+  for (const row of query("SELECT key,kind,state, json_extract(detail,'$.value') AS record FROM side_effect WHERE kind IN ('delivery-dispatch-v1','delivery-confirmation-v1','session-action-v1') AND json_valid(detail) ORDER BY at DESC, rowid DESC LIMIT 60")) {
+    if (typeof row.record !== 'string') continue
+    let entry: unknown; try { entry = JSON.parse(row.record) } catch { continue }
+    if (!isObject(entry) || entry.version !== 1 || !validId(entry.epoch) || !auditUuid(entry.requestId) || !validHash(entry.digest) || !isObject(entry.target) || !validId(entry.target.sessionId) || !Number.isSafeInteger(entry.seq) || row.state !== `v1:${entry.seq}`) continue
+    const session = row.kind === 'session-action-v1', dispatch = row.kind === 'delivery-dispatch-v1'
+    const key = session ? entry.actionId : entry.confirmationId
+    if (!auditUuid(key) || row.key !== `${String(row.kind).replace('-v1', ':v1:')}${key}`) continue
+    if (dispatch && !auditUuid(entry.dispatchId)) continue
+    const rawState = diagnosticCode(entry.state, session ? ['recorded', 'accepted', 'blocked', 'dispatch_unknown'] : dispatch ? ['dispatching','accepted','interrupted','blocked','dispatch_unknown'] : ['prepared','confirmed','canceled'], '')
+    if (!rawState || !numberFact(entry.updatedAt)) continue
+    add({ at: Number(entry.updatedAt), action: session ? 'session_action' : 'delivery', source: session ? 'action_journal' : 'delivery_journal', target: 'session', state: auditStates[rawState]!, ref: auditRef(entry.target.sessionId), requestRef: auditRef(entry.requestId),
+      ...(!session && (dispatch || rawState === 'confirmed') ? { confirmationRef: auditRef(key) } : {}),
+      ...(dispatch || session ? { executionRef: auditRef(dispatch ? entry.dispatchId : entry.actionId) } : {}),
+      ...(['accepted', 'interrupted'].includes(rawState) ? { receiptRef: auditRef(entry.messageId ?? key) } : {}) })
+  }
+  for (const row of query("SELECT k, CASE WHEN json_valid(v) THEN json_extract(v, '$.value.mutation') END AS mutation FROM kv WHERE k >= 'config-mutation:v1:' AND k < 'config-mutation:v1;' ORDER BY rowid DESC LIMIT 20")) {
+    if (typeof row.mutation !== 'string') continue
+    let m: unknown; try { m = JSON.parse(row.mutation) } catch { continue }
+    if (!isObject(m) || m.version !== 1 || m.kind !== 'stage-save' || !auditUuid(m.requestId) || !validHash(m.digest) || row.k !== `config-mutation:v1:${m.requestId}` || !numberFact(m.updatedAt)) continue
+    const state = diagnosticCode(m.state, ['settled','recorded','closed','rejected'], '')
+    if (state) add({ at: Number(m.updatedAt), target: 'workspace', source: 'audit', action: 'settings', state: state === 'settled' ? 'applied' : state === 'recorded' ? 'unknown' : 'blocked', ref: auditRef(m.requestId), requestRef: auditRef(m.requestId), ...(state === 'settled' ? { receiptRef: auditRef(m.digest) } : {}) })
+  }
+  return { permissions: authorization, audit: { events: events.sort((a,b) => b.at - a.at).slice(0, 20) } }
+}
+
+// A health port is not a permission oracle. Only facts produced by this process cross the panel boundary.
+function ownerHealth(raw: unknown) {
+  const base = isObject(raw) ? raw : {}
+  const nested = (key: string) => isObject(base[key]) ? base[key] : {}
+  const host = nested('host'), capabilities = isObject(host.capabilities) ? host.capabilities : {}
+  const version = host.source === 'runtime' && host.reason === 'runtime_metadata' && hostVersionValid(host.version) ? host.version : null
+  const runtime = nested('runtime'), boundary = nested('executionBoundary'), isolation = nested('isolation'), channel = nested('sessionChannel')
+  const state = diagnosticCode(runtime.state, ['starting', 'ready', 'failed', 'stopped'])
+  const reason = diagnosticCode(boundary.reason, ['unverified', 'probe-path-missing', 'probe-missing', 'probe-unreadable', 'probe-invalid', 'probe-failed', 'runner-missing', 'runner-changed', 'unsupported-platform', 'verified'], 'unverified')
+  const verified = boundary.requested === 'verified-dir' && boundary.state === 'verified-dir' && reason === 'verified' && validHash(boundary.receiptDigest)
+  return {
+    ok: base.ok === true && state === 'ready', runtime: { state, ...(state === 'failed' ? { code: 'SA_RUNTIME_INITIALIZATION_FAILED' } : {}) },
+    host: { version, source: version ? 'runtime' : 'unavailable', reason: version ? 'runtime_metadata' : 'version_unavailable', compatibility: 'unverified', capabilities: {
+      sessionRead: capabilities.sessionRead === true, sessionControl: capabilities.sessionControl === true, agent: capabilities.agent === true, approval: false,
+    } },
+    executionBoundary: { requested: boundary.requested === 'verified-dir' ? 'verified-dir' : 'unverified', state: verified ? 'verified-dir' : 'unverified', reason: !verified && reason === 'verified' ? 'unverified' : reason, ...(verified ? { receiptDigest: boundary.receiptDigest } : {}) },
+    isolation: { shell: diagnosticCode(isolation.shell, ['seatbelt']), platformSupported: isolation.platformSupported === true, activeProcessGroups: numberFact(isolation.activeProcessGroups), networkPolicy: diagnosticCode(isolation.networkPolicy, ['unrestricted']) },
+    sessionChannel: { delivery: diagnosticCode(channel.delivery, ['durable-chat-notice']), modelWakeup: channel.modelWakeup === false ? false : null, visualVerification: diagnosticCode(channel.visualVerification, ['pending-human']) },
+    watchdog: { lastAt: numberFact(nested('watchdog').lastAt) },
+  }
+}
+function safeSources(input: unknown) {
+  return Array.isArray(input) ? input.slice(0, 50).filter(isObject).map(row => {
+    const kind = diagnosticCode(row.kind, ['session', 'inbox', 'session-work'])
+    const id = typeof row.id === 'string' && /^session:[a-zA-Z0-9_-]{1,84}$/.test(row.id) && row.id.startsWith(kind + ':') ? row.id : `source:${auditRef(row.id)}`
+    return { id, kind, attended: row.attended === true, paused: row.paused === true, ok: row.ok === true, lastAt: numberFact(row.lastAt) }
+  }) : []
+}
+const safeAuditAction = (value: unknown) => diagnosticCode(value, ['ticket.review_requested', 'ticket.review_decided', 'ticket.output_preview', 'ticket_opened', 'ticket_ended', 'assignment_started', 'assignment_ended', 'worker_started', 'worker_recovered', 'worker_start_failed', 'worker_recovery_failed', 'worker_copy_failed', 'delivery_wake', 'approval_delivery_completed', 'approval_requested', 'approval_approved', 'approval_denied', 'watchdog', 'runtime_error', 'initialization_failed', 'outbound_dropped', 'session_wake', 'stage_save', 'agent_error', 'delivery_failed'], 'other')
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -332,7 +430,7 @@ function stageCallReceipt(value: any): Record<string, unknown> | undefined {
 export function installPanelRoutes(context: PanelContext, store: Store, config: PanelConfig, ports: PanelPorts = {}): PanelInstallation {
   const now = () => Date.now()
   const routes: Array<() => void | Promise<void>> = []
-  const route = (path: typeof ROUTES[number], handler: (request: Request) => Promise<Response>) => {
+  const route = (path: string, handler: (request: Request) => Promise<Response>) => {
     routes.push(context.connection.fetch.register({ path: `/api/superagent${path}`, methods: ['POST'], requestBody: 'buffered', fetch: async request => {
       if (!originAllowed(request, config)) return fail('origin_denied', 'Origin is not permitted', 403)
       try { return await handler(request) } catch (error) {
@@ -356,19 +454,18 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
     const decisions = recent.filter(row => row.action === 'watchdog' || String(row.action).startsWith('watchdog.')).filter(row => isObject(row.detail) && isObject(row.detail.metrics) && row.detail.outcome !== 'requested').slice(0, 20).map(row => {
       const detail = row.detail as Record<string, unknown>, metrics = detail.metrics as Record<string, unknown>
       const at = metrics.at, last = metrics.lastProgressAt
-      return { at: row.at, action: detail.action, rule: detail.rule, outcome: detail.outcome, assignmentId: detail.assignmentId, metrics: { at, lastProgressAt: last, stallMs: typeof at === 'number' && Number.isFinite(at) && typeof last === 'number' && Number.isFinite(last) ? Math.max(0, at - last) : null, steps: metrics.steps, usage: metrics.tokens, durationMs: metrics.durationMs, repeatedCalls: metrics.repeatedCalls, waitingMs: metrics.waitingMs } }
+      return { at: numberFact(row.at), action: diagnosticCode(detail.action, ['nudge', 'stop', 'escalate', 'observe', 'interrupt', 'wait']), rule: diagnosticCode(detail.rule, ['stall', 'steps', 'tokens', 'duration', 'repeated', 'waiting']), outcome: diagnosticCode(detail.outcome, ['completed', 'failed', 'skipped', 'blocked', 'stopped']), assignmentId: typeof detail.assignmentId === 'string' ? auditRef(detail.assignmentId) : undefined, metrics: { at: numberFact(at), lastProgressAt: numberFact(last), stallMs: typeof at === 'number' && Number.isFinite(at) && typeof last === 'number' && Number.isFinite(last) ? Math.max(0, at - last) : null, steps: numberFact(metrics.steps), usage: numberFact(metrics.tokens), durationMs: numberFact(metrics.durationMs), repeatedCalls: numberFact(metrics.repeatedCalls), waitingMs: numberFact(metrics.waitingMs) } }
     })
     const outbounds = store.repos.outbound.all()
-    const base = isObject(health) ? health : { status: health }
-    return { ...base, db: { version: store.version, sizeBytes }, watchdog: { ...(isObject(base.watchdog) ? base.watchdog : {}), decisions }, outbox: { pending: outbounds.filter(row => row.state === 'pending').length, dropped: outbounds.filter(row => row.state === 'dropped').length }, recentErrors: recent.filter(row => /(?:error|failed|dropped)/i.test(String(row.action)) || isObject(row.detail) && row.detail.outcome === 'failed').slice(0, 20).map(row => ({ at: row.at, action: row.action, ...(isObject(row.detail) && typeof row.detail.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(row.detail.code) ? { code: row.detail.code } : {}) })), sources }
+    return { ...ownerLedger(store), ...ownerHealth(health), db: { version: store.version, sizeBytes }, watchdog: { ...ownerHealth(health).watchdog, decisions }, outbox: { pending: outbounds.filter(row => row.state === 'pending').length, dropped: outbounds.filter(row => row.state === 'dropped').length }, recentErrors: recent.filter(row => /(?:error|failed|dropped)/i.test(String(row.action)) || isObject(row.detail) && row.detail.outcome === 'failed').slice(0, 20).map(row => ({ at: numberFact(row.at), action: safeAuditAction(row.action), ...(isObject(row.detail) && typeof row.detail.code === 'string' && /^SA_(?:RUNTIME_FAILURE|RUNTIME_INITIALIZATION_FAILED|WORKER_START_FAILED|EXECUTION_BOUNDARY_UNVERIFIED|DELIVERY_FAILED|WORKDIR_PREPARE_FAILED)$/.test(row.detail.code) ? { code: row.detail.code } : {}) })), sources: safeSources(sources) }
   }
   const activityRows = () => repoRows(store.repos.audit).slice(-20).reverse().map(row => ({
     id: typeof row.id === 'number' ? row.id : undefined,
     at: typeof row.at === 'number' ? row.at : undefined,
-    actor: typeof row.actor === 'string' ? row.actor : undefined,
-    action: typeof row.action === 'string' ? row.action : undefined,
-    ticketId: typeof row.ticket_id === 'string' ? row.ticket_id : undefined,
-    threadKey: typeof row.thread_key === 'string' ? row.thread_key : undefined,
+    actor: diagnosticCode(row.actor, ['panel-owner', 'runtime', 'system', 'watchdog', 'owner', 'worker', 'agent', 'engine', 'router'], 'other'),
+    action: safeAuditAction(row.action),
+    ticketId: typeof row.ticket_id === 'string' ? auditRef(row.ticket_id) : undefined,
+    threadKey: typeof row.thread_key === 'string' ? auditRef(row.thread_key) : undefined,
   }))
   route('/workspace', async request => {
     const parsed = await body(request, ['cursor', 'limit']); if (parsed.error) return parsed.error
@@ -376,7 +473,7 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
     if (input.cursor !== undefined && !validId(input.cursor) || !limitOf(input.limit, 100)) return fail('invalid_input', 'Invalid plan cursor or limit', 400)
     if (!ports.workspace) return fail('workspace_unavailable', 'Workspace is unavailable', 503)
     const data = await ports.workspace(input) as any
-    const { sessionWork, ...rest } = data || {}
+    const { sessionWork, workItems: _rawItems, ...rest } = data || {}
     const safe = sanitize({ ...rest, admissions: Array.isArray(data?.admissions) ? data.admissions.map(reviewPlan) : [] }) as Record<string, unknown>
     return json({ ok: true, data: { ...safe, ...(sessionWork !== undefined ? { sessionWork: sessionWorkData(sessionWork) } : {}) } })
   })
@@ -386,6 +483,23 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
     if (!validId(input.epoch) || input.after !== undefined && typeof input.after !== 'string' || input.before !== undefined && typeof input.before !== 'string' || input.after !== undefined && input.before !== undefined || !limitOf(input.limit, 30)) return fail('invalid_input', 'Invalid conversation cursor', 400)
     if (!ports.conversation) return fail('workspace_unavailable', 'Workspace is unavailable', 503)
     return ok(await ports.conversation(input))
+  })
+  route('/chat-model', async request => {
+    const parsed = await body(request, ['action', 'epoch', 'revision', 'provider', 'model'])
+    if (parsed.error) return parsed.error
+    const value = parsed.value!
+    const identifier = (s: unknown) => typeof s === 'string' && !!s.trim() && s.length <= 256 && !/[\x00-\x1f\x7f]/.test(s)
+    if (!validWorkId(value.epoch) || !(value.action === 'list' && only(value, ['action', 'epoch'])
+      || value.action === 'select' && typeof value.revision === 'string' && /^[a-f0-9]{64}$/.test(value.revision) && identifier(value.provider) && identifier(value.model))) {
+      return fail('invalid_input', 'Invalid chat model request', 400)
+    }
+    if (!ports.chatModels) return fail('chat_model_unavailable', 'Chat model service unavailable', 503)
+    const result = await ports.chatModels(value as ChatModelRequest)
+    if (value.action !== 'list' || !isObject(result) || !Array.isArray(result.items)) return ok(result)
+    // The service caps the catalog at 50 providers × 200 models. Sanitize each row
+    // separately so the generic 100-item preview cannot hide later providers.
+    const { items, ...snapshot } = result
+    return json({ ok: true, data: { ...sanitize(snapshot) as Record<string, unknown>, items: items.slice(0, 10000).map(row => sanitize(row)) } })
   })
   route('/command', async request => {
     const parsed = await body(request, ['epoch', 'requestId', 'intent', 'text', 'ticketId', 'recreateFrom', 'documentOrigin']); if (parsed.error) return parsed.error
@@ -416,6 +530,53 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
       if (!plan || !reviewPlan(plan).reviewable) return fail('admission_unreviewable', 'Exact plan scope is not fully visible; approval is blocked', 409)
     }
     return ok(reviewPlan(await ports.admission(input)))
+  })
+  if (ports.outputPreview) route('/output-preview', async request => {
+    const parsed = await body(request, ['epoch', 'id', 'ref']); if (parsed.error) return parsed.error
+    const input = parsed.value!
+    if (!validId(input.epoch) || !validWorkId(input.id) || typeof input.ref !== 'string' || !/^output:[a-f0-9]{32}$/.test(input.ref)) return fail('invalid_input', 'Artifact identity required', 400)
+    const preview = await ports.outputPreview!(input)
+    if (!preview || preview.ref !== input.ref || !Number.isSafeInteger(preview.size) || preview.size <= 0 || preview.size > 131072) return fail('artifact_unavailable', 'No verified preview', 409)
+    if (preview.type === 'text/plain' && typeof preview.text === 'string' && preview.text.length <= 131072) return json({ ok: true, data: { ref: input.ref, text: redact(preview.text), type: preview.type } })
+    if (preview.type === 'image/png' && typeof preview.image === 'string' && preview.image.length === 4 * Math.ceil(preview.size / 3)) {
+      const bytes = Buffer.from(preview.image, 'base64')
+      if (bytes.length === preview.size && bytes.toString('base64') === preview.image && validOutputPng(bytes)) {
+        return json({ ok: true, data: { ref: input.ref, image: preview.image, type: preview.type } })
+      }
+    }
+    return fail('artifact_unavailable', 'No verified preview', 409)
+  })
+  if (ports.workItemViews) route('/work-item-views', async request => {
+    const parsed = await body(request, ['epoch', 'action', 'q', 'id', 'limit', 'cursor', 'projectKey']); if (parsed.error) return parsed.error
+    const input = parsed.value!
+    if (!validId(input.epoch)) return fail('invalid_input', 'Current workspace required', 400)
+    if (input.action === 'detail') {
+      if (!only(input, ['action', 'epoch', 'id']) || !validWorkId(input.id)) return fail('invalid_input', 'Work identity required', 400)
+    } else {
+      if (input.action !== 'list' && input.action !== 'search' || input.id !== undefined || !limitOf(input.limit, 100)
+        || input.projectKey !== undefined && !(input.projectKey === 'unassigned' || typeof input.projectKey === 'string' && input.projectKey.startsWith('project:') && validId(input.projectKey.slice(8)))
+        || input.cursor !== undefined && !validWorkCursor(input.cursor)
+        || (input.action === 'search' ? typeof input.q !== 'string' || !input.q.trim() || input.q.length > 200 : input.q !== undefined)) return fail('invalid_input', 'Invalid work search', 400)
+    }
+    const view = await ports.workItemViews!(input)
+    if (view === undefined) return fail('work_item_not_found', 'No accessible record', 404)
+    const data = sanitize(view) as Record<string, unknown>
+    if (isObject(view) && validWorkCursor(view.nextCursor)) data.nextCursor = view.nextCursor
+    return json({ ok: true, data })
+  })
+  if (ports.ticketReview) route('/ticket-review', async request => {
+    const ticketReview = ports.ticketReview!
+    const parsed = await body(request, ['action', 'epoch', 'ticketId', 'assignmentId', 'reportRevision', 'reason']); if (parsed.error) return parsed.error
+    const input = parsed.value!
+    if (typeof input.action !== 'string' || !['status', 'accept', 'return', 'supplement'].includes(input.action) || !validId(input.epoch) || !validId(input.ticketId)) return fail('invalid_input', 'Ticket review identity required', 400)
+    if (input.action === 'status' && !only(input, ['action', 'epoch', 'ticketId'])) return fail('invalid_input', 'Status is read-only', 400)
+    if (input.reason !== undefined && (typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 2000)) return fail('invalid_input', 'Ticket review reason is invalid', 400)
+    if (input.action !== 'status' && (!validId(input.assignmentId) || typeof input.reportRevision !== 'string' || !/^[a-f0-9]{64}$/.test(input.reportRevision))) return fail('invalid_input', 'Exact report fence required', 400)
+    const result: any = await ticketReview(input)
+    const safe = sanitize(result) as any
+    // Only preserve this server-generated hash, never a value from an executor payload.
+    if (validHash(result?.review?.reportRevision) && safe?.review) safe.review.reportRevision = result.review.reportRevision
+    return json({ ok: true, data: safe })
   })
   route('/admission-revise', async request => {
     const parsed = await body(request, ['epoch', 'requestId', 'planId', 'fingerprint', 'patch']); if (parsed.error) return parsed.error
@@ -510,7 +671,9 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
         // A linked waiting-human ticket receives the same domain approval transition and CAS in this transaction.
         if (typeof existing.ticket_id === 'string') {
           const linked = store.repos.ticket.get(existing.ticket_id)
-          if (linked?.state === 'waiting_human') {
+          // An action approval is not a decision on a persisted executor report.
+          const awaitingReview = linked?.state === 'waiting_human' && store.db.prepare("SELECT 1 FROM audit WHERE ticket_id = ? AND action = 'ticket.review_requested' LIMIT 1").get(existing.ticket_id)
+          if (linked?.state === 'waiting_human' && !awaitingReview) {
             const linkedTicket = transitionTicket(asTicket(linked), { type: 'approval_decision', at: decidedAt, trust: 'human', approved: decision === 'approve' })
             const approvals = repoRows(store.repos.approval).filter(item => item.ticket_id === existing.ticket_id)
             const blocked = decision === 'deny' || approvals.some(item => item.state === 'pending' || item.state === 'denied' || item.state === 'expired')
@@ -577,12 +740,17 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
     return ok(publicTicket({ ...current, state: transitioned.state, stopped_by_human: action === 'stop', ended_at: transitioned.ended?.at, ended_by: transitioned.ended?.by, outcome: transitioned.ended?.outcome, current_assignment: null, updated_at: transitioned.updatedAt }))
   })
   route('/session-work', async request => {
-    const parsed = await body(request, ['action', 'epoch', 'view', 'cursor', 'limit', 'sessionId', 'projectId', 'projectKey', 'included', 'revision']); if (parsed.error) return parsed.error
+    const parsed = await body(request, ['action', 'epoch', 'view', 'cursor', 'limit', 'sessionId', 'projectId', 'projectKey', 'focusProject', 'focusSession', 'query', 'included', 'revision']); if (parsed.error) return parsed.error
     const input = parsed.value!
     const page = (input.cursor === undefined || validWorkCursor(input.cursor)) && (input.limit === undefined || Number.isInteger(input.limit) && Number(input.limit) >= 1 && Number(input.limit) <= 20)
     const shape = input.action === 'list'
-      ? only(input, ['action', 'epoch', 'view', 'cursor', 'limit', 'projectKey']) && (input.view === undefined || ['included', 'excluded'].includes(String(input.view))) && (input.projectKey === undefined || input.projectKey === 'unknown' || input.projectKey === 'unassigned' || typeof input.projectKey === 'string' && input.projectKey.startsWith('project:') && validWorkId(input.projectKey.slice(8))) && page
-      : input.action === 'projects' ? only(input, ['action', 'epoch', 'cursor', 'limit']) && page
+      ? only(input, ['action', 'epoch', 'view', 'cursor', 'limit', 'projectKey', 'focusSession']) && (input.view === undefined || ['included', 'excluded'].includes(String(input.view))) && (input.projectKey === undefined || input.projectKey === 'unknown' || input.projectKey === 'unassigned' || typeof input.projectKey === 'string' && input.projectKey.startsWith('project:') && validWorkId(input.projectKey.slice(8)))
+        && (input.focusSession === undefined || input.view === 'included' && !!input.projectKey && validWorkId(input.focusSession)) && page
+      : input.action === 'search' ? only(input, ['action', 'epoch', 'query', 'cursor', 'limit', 'revision']) && page
+        && typeof input.query === 'string' && !!input.query.trim() && input.query.length <= 200 && !input.query.includes('\0')
+        && (input.revision === undefined || typeof input.revision === 'string' && /^[a-f0-9]{64}$/.test(input.revision))
+      : input.action === 'projects' ? only(input, ['action', 'epoch', 'cursor', 'limit', 'focusProject']) && page
+        && (input.focusProject === undefined || input.focusProject === 'unassigned' || typeof input.focusProject === 'string' && input.focusProject.startsWith('project:') && validWorkId(input.focusProject.slice(8)))
       : input.action === 'set-project-included' ? only(input, ['action', 'epoch', 'projectId', 'included', 'revision']) && validWorkId(input.projectId) && typeof input.included === 'boolean' && validWorkId(input.revision)
       : input.action === 'set-included' && only(input, ['action', 'epoch', 'sessionId', 'included', 'revision']) && validWorkId(input.sessionId) && typeof input.included === 'boolean' && validWorkId(input.revision)
     if (!shape || !validId(input.epoch)) return fail('invalid_input', 'Session work request fields are invalid', 400)
@@ -729,7 +897,9 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
   route('/delivery', async request => {
     const parsed = await body(request, ['action', 'epoch', 'requestId', 'confirmationId', 'operation', 'text', 'target', 'images']); if (parsed.error) return parsed.error
     const input = parsed.value!
+    const uuidText = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
     const full = input.action === 'prepare' || input.action === 'confirm' || input.action === 'dispatch'
+    const dispatchStatus = input.action === 'status' && Object.hasOwn(input, 'requestId')
     const targetShape = isObject(input.target) && only(input.target, ['sessionId', 'scopeRevision', 'factRevision']) && validWorkId(input.target.sessionId) && validHash(input.target.scopeRevision) && validHash(input.target.factRevision)
     const imagesShape = input.images === undefined || Array.isArray(input.images) && input.images.length <= 5
       && input.images.every(item => isObject(item) && only(item, ['imageId', 'digest', 'seq']) && validWorkId(item.imageId) && validHash(item.digest) && Number.isSafeInteger(item.seq) && Number(item.seq) > 0)
@@ -744,12 +914,13 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
       ? only(input, ['action', 'epoch', 'requestId', 'confirmationId', 'operation', 'text', 'target', 'images']) && validWorkId(input.requestId) && validWorkId(input.confirmationId)
         && ['continue', 'supplement', 'steer', 'stop'].includes(String(input.operation)) && textShape
         && targetShape && stopImagesShape
-      : input.action === 'status' || input.action === 'cancel' ? only(input, ['action', 'epoch', 'confirmationId']) && validWorkId(input.confirmationId) : false
+      : dispatchStatus ? only(input, ['action', 'epoch', 'confirmationId', 'requestId']) && uuidText(input.requestId) && uuidText(input.confirmationId)
+        : input.action === 'status' || input.action === 'cancel' ? only(input, ['action', 'epoch', 'confirmationId']) && validWorkId(input.confirmationId) : false
     if (!shape || !validWorkId(input.epoch)) return fail('invalid_input', 'Delivery request fields are invalid', 400)
     if (!ports.delivery) return fail('delivery_unavailable', 'Delivery service is unavailable', 503)
     const payload = full
       ? { requestId: input.requestId, confirmationId: input.confirmationId, operation: input.operation, text: input.text, target: input.target, images: input.images ?? [] }
-      : { confirmationId: input.confirmationId }
+      : { confirmationId: input.confirmationId, ...(dispatchStatus ? { requestId: input.requestId } : {}) }
     const data = await ports.delivery({ action: input.action, epoch: input.epoch, ...payload }) as any
     const targetOut = () => {
       const target = data?.target
@@ -760,9 +931,9 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
       ? (data.images as any[]).slice(0, 5).filter(item => isObject(item) && validWorkId(item.imageId) && validHash(item.digest) && Number.isSafeInteger(item.seq) && Number(item.seq) > 0).map(item => ({ imageId: item.imageId, digest: item.digest, seq: item.seq }))
       : []
     // Dispatch receipts are target evidence only: accepted != execution/completion and the body never passes through.
-    if (input.action === 'dispatch') {
-      const state = data?.state, uuidText = (value: unknown) => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
-      const stop = input.operation === 'stop'
+    if (input.action === 'dispatch' || dispatchStatus) {
+      const state = data?.state, operation = data?.operation, target = targetOut()
+      const stop = operation === 'stop'
       const evidence = data?.stopEvidence
       const evidenceValid = evidence === 'turn-aborted' || evidence === 'cancel-accepted'
       const boundedLabel = (value: unknown) => typeof value === 'string' && value.length > 0 && value.length <= 200 && !/[\u0000-\u001f\u007f]/.test(value) && !value.includes('://')
@@ -780,18 +951,20 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
             ...((wakeModel as any).reasoningEffort === undefined ? {} : { reasoningEffort: (wakeModel as any).reasoningEffort as string }) } }) }
         : undefined
       const woke = typeof data?.woke === 'boolean' ? data.woke : undefined
-      if (!['accepted', 'interrupted', 'dispatch_unknown', 'blocked'].includes(String(state)) || !uuidText(data?.confirmationId) || !uuidText(data?.dispatchId)
-        || !validHash(data?.digest) || !Number.isSafeInteger(data?.seq) || Number(data.seq) < 2
-        || data?.epoch !== input.epoch || data?.confirmationId !== input.confirmationId || data?.requestId !== input.requestId || data?.operation !== input.operation
-        || woke === undefined || woke !== (wake !== undefined)) return fail('delivery_dispatch_record_invalid', 'Delivery dispatch receipt is invalid', 503)
+      if (!['accepted', 'interrupted', 'dispatch_unknown', 'blocked'].includes(state) || !['continue', 'supplement', 'steer', 'stop'].includes(operation)
+        || !uuidText(data?.requestId) || !uuidText(data?.confirmationId) || !uuidText(data?.dispatchId) || !target
+        || !validHash(data?.digest) || !(data.seq === 2 || data.seq === 3 && (state === 'accepted' || state === 'interrupted'))
+        || data?.epoch !== input.epoch || data?.confirmationId !== input.confirmationId || data?.requestId !== input.requestId || !dispatchStatus && operation !== input.operation
+        || data?.version !== 1 || data.durable !== true || data.humanConfirmed !== true
+        || woke === undefined || woke !== (wake !== undefined) || rawWake !== undefined && wake === undefined) return fail('delivery_dispatch_record_invalid', 'Delivery dispatch receipt is invalid', 503)
       // A stop never claims a message identity or a wake; a text delivery keeps its exact message ref.
-      if (stop ? state === 'accepted' || data?.messageId !== undefined || (state === 'interrupted') !== evidenceValid || state === 'interrupted' && !evidenceValid || woke
+      if (stop ? state === 'accepted' || data?.messageId !== undefined || (state === 'interrupted' ? !evidenceValid : evidence !== undefined) || woke
         : state === 'interrupted' || typeof data?.messageId !== 'string' || data.messageId !== `go:${data.dispatchId}` || evidence !== undefined) return fail('delivery_dispatch_record_invalid', 'Delivery dispatch receipt is invalid', 503)
-      const accepted = data.accepted === true, interrupted = data.interrupted === true
-      if (accepted !== (state === 'accepted') || interrupted !== (state === 'interrupted') || data.delivered !== accepted) return fail('delivery_dispatch_record_invalid', 'Delivery dispatch receipt is invalid', 503)
+      const accepted = state === 'accepted', interrupted = state === 'interrupted'
+      if (data.accepted !== accepted || data.interrupted !== interrupted || data.delivered !== accepted) return fail('delivery_dispatch_record_invalid', 'Delivery dispatch receipt is invalid', 503)
       const output: Record<string, unknown> = { version: 1 }
       for (const field of ['epoch', 'requestId', 'confirmationId', 'dispatchId']) if (validWorkId(data?.[field])) output[field] = data[field]
-      if (['continue', 'supplement', 'steer', 'stop'].includes(data?.operation)) output.operation = data.operation
+      output.operation = operation
       if (!stop && typeof data?.messageId === 'string' && /^go:[0-9a-f-]{36}$/i.test(data.messageId)) output.messageId = data.messageId
       output.digest = data.digest
       for (const field of ['seq', 'at', 'updatedAt', 'bodyBytes']) if (Number.isSafeInteger(data?.[field]) && data[field] >= 0) output[field] = data[field]
@@ -808,7 +981,7 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
       if (stop && interrupted && evidenceValid) output.stopEvidence = evidence
       if (wake !== undefined) output.wake = wake
       if (typeof data?.code === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,95}$/.test(data.code)) output.code = data.code
-      const target = targetOut(); if (target) output.target = target
+      output.target = target
       output.images = imagesOut()
       return json({ ok: true, data: output })
     }
@@ -841,6 +1014,30 @@ export function installPanelRoutes(context: PanelContext, store: Store, config: 
   route('/settings', async request => {
     const parsed = await body(request, []); if (parsed.error) return parsed.error
     return ok({ effective: ports.settings ? await ports.settings() : effectiveSettings(config as Partial<Config>) })
+  })
+  if (ports.workItems) route('/work-items', async request => {
+    const workItems = ports.workItems
+    if (!workItems) return fail('work_items_unavailable', 'WorkItems are unavailable', 503)
+    const parsed = await body(request, ['action', 'draft', 'confirmation', 'confirmationAction', 'confirmed']); if (parsed.error) return parsed.error
+    const input = parsed.value!
+    const action = input.action === undefined ? 'list' : input.action
+    if (!['list', 'draft', 'confirm', 'register'].includes(String(action))) return fail('invalid_input', 'WorkItem action is invalid', 400)
+    if (action === 'list') {
+      if (!only(input, ['action'])) return fail('invalid_input', 'WorkItem list fields are invalid', 400)
+      return ok(await workItems({ action: 'list' }))
+    }
+    if (action === 'draft') {
+      if (!only(input, ['action', 'draft']) || !isObject(input.draft)) return fail('invalid_input', 'WorkItem draft is invalid', 400)
+      return ok(await workItems({ action: 'draft', draft: input.draft }))
+    }
+    if (action === 'confirm') {
+      if (!only(input, ['action', 'draft', 'confirmationAction', 'confirmed']) || !isObject(input.draft)
+        || input.confirmationAction !== undefined && !['query', 'execute'].includes(String(input.confirmationAction))
+        || input.confirmed !== undefined && typeof input.confirmed !== 'boolean') return fail('invalid_input', 'WorkItem confirmation is invalid', 400)
+      return ok(await workItems({ action: 'confirm', draft: input.draft, ...(input.confirmationAction === undefined ? {} : { confirmationAction: input.confirmationAction as 'query' | 'execute' }), ...(input.confirmed === undefined ? {} : { confirmed: input.confirmed }) }))
+    }
+    if (!only(input, ['action', 'confirmation']) || !isObject(input.confirmation)) return fail('invalid_input', 'WorkItem registration is invalid', 400)
+    return ok(await workItems({ action: 'register', confirmation: input.confirmation }))
   })
 
   const dispose = async () => { for (const disposer of routes.reverse()) await disposer() }

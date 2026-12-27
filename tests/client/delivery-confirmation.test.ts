@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { createHash, webcrypto } from 'node:crypto'
 import { createContext, Script } from 'node:vm'
@@ -431,33 +431,65 @@ describe('confirmed delivery dispatch UI contracts', () => {
     expect(calls.filter(value => value.input?.action === 'dispatch')).toHaveLength(1)
   })
 
-  it('keeps an uncertain dispatch unknown, offers reconciliation by the same dispatch, and never rewrites the draft', async () => {
-    const { g, calls, edit, bindImage, draft } = harness()
+  it('keeps a lost dispatch unknown when the fence is absent, querying only the original IDs without transmitting body or images', async () => {
+    const { g, calls, edit, bindImage, draft, minted } = harness()
     const key = edit('Unknown dispatch body', 'steer'); bindImage(); await g.prepareDelivery(); await g.confirmDelivery(key)
     const confirmedText = g.sessionActionsRef.current[key].text
-    g.call = async (path: string, input: any) => { calls.push({ path, input }); if (input.action === 'dispatch') throw new Error('lost dispatch reply'); return receipt(input, input.action === 'confirm' ? 'confirmed' : 'prepared') }
+    g.call = async (path: string, input: any) => { calls.push({ path, input }); throw new Error('lost dispatch reply') }
     await g.dispatchDelivery(key)
     expect(g.deliveries[key]).toMatchObject({ status: 'confirmed', dispatchStatus: 'dispatch_unknown', error: 'DeliveryDispatchUnknown' })
     expect(g.deliveries[key].dispatch).toBeUndefined()
     const unknown = JSON.stringify(g.deliveryConfirmationView())
     expect(unknown).toContain('DeliveryDispatchUnknown'); expect(unknown).toContain('DeliveryQueryDispatch'); expect(unknown).not.toContain('DeliveryAccepted')
+    const buttons = nodes(g.deliveryConfirmationView()).filter(node => node.tag === 'button')
+    expect(buttons.map(node => node.children[0])).toEqual(['DeliveryQueryDispatch'])
+    const pending = g.deliveries[key].pending, ids = minted()
+    g.call = async (path: string, input: any) => {
+      calls.push({ path, input }); throw Object.assign(new Error('no fence'), { status: 404, code: 'delivery_dispatch_not_found' })
+    }
+    // A stale dispatch click must not resend. The actual visible button runs the status-only query.
+    await g.dispatchDelivery(key)
+    buttons[0].props.onClick()
+    await vi.waitFor(() => expect(g.deliveries[key].busy).toBeNull())
+    await g.checkDeliveryStatus(key)
+    const query = { path: 'delivery', input: { action: 'status', epoch: pending.epoch, requestId: pending.requestId, confirmationId: pending.confirmationId } }
+    expect(calls.slice(3)).toEqual([query, query])
+    expect(g.deliveries[key]).toMatchObject({ status: 'confirmed', dispatchStatus: 'dispatch_unknown' })
+    expect(g.deliveries[key].pending).toBe(pending)
+    expect(g.deliveries[key].dispatch).toBeUndefined()
+    expect(minted()).toBe(ids)
     expect(g.sessionActionsRef.current[key].text).toBe(confirmedText)
     expect(g.imageDraftsRef.current['epoch-one'].items).toHaveLength(1)
     expect(g.composerRef.current).toBe(draft); expect(draft.draft).toBe('Main draft must not change')
     expect(calls.filter(value => value.input?.action === 'dispatch')).toHaveLength(1)
-    // Reconciling the same dispatch can surface target evidence; it mints no new confirmation.
-    g.call = async (path: string, input: any) => { calls.push({ path, input }); return dispatchReceipt(input, 'accepted', { seq: 3, at: 200, updatedAt: 210 }) }
+  })
+
+  it('keeps the saved dispatch ID across evidence updates and displays only matching Host evidence', async () => {
+    const { g, calls, edit, bindImage, minted } = harness()
+    const key = edit('Dispatch this exact body', 'steer'); bindImage(); await g.prepareDelivery(); await g.confirmDelivery(key)
+    g.call = async (path: string, input: any) => { calls.push({ path, input }); return dispatchReceipt(input, 'dispatch_unknown') }
     await g.dispatchDelivery(key)
-    expect(g.deliveries[key]).toMatchObject({ dispatchStatus: 'accepted', dispatch: { state: 'accepted', accepted: true, seq: 3 } })
-    expect(calls.filter(value => value.input?.action === 'dispatch')).toHaveLength(2)
-    expect(g.deliveries[key].dispatch.requestId).toBe(calls[1].input.requestId)
-    expect(g.sessionActionsRef.current[key].text).toBe(confirmedText)
+    const { pending, dispatch } = g.deliveries[key], ids = minted()
+    const evidence = dispatchReceipt(pending, 'accepted', { seq: 3, updatedAt: 210 })
+    const replacement = '00000000-0000-4000-8000-000000000007'
+    for (const bad of [{ requestId: replacement }, { confirmationId: replacement }, { dispatchId: replacement, messageId: `go:${replacement}` }]) {
+      g.call = async (path: string, input: any) => { calls.push({ path, input }); return { ...evidence, ...bad } }
+      await g.checkDeliveryStatus(key)
+      expect(g.deliveries[key].dispatch).toBe(dispatch)
+      expect(g.deliveries[key].dispatchStatus).toBe('dispatch_unknown')
+    }
+    g.call = async (path: string, input: any) => { calls.push({ path, input }); return evidence }
+    await g.checkDeliveryStatus(key)
+    expect(g.deliveries[key]).toMatchObject({ dispatchStatus: 'accepted', dispatch: { state: 'accepted', accepted: true, completed: null, dispatchId: dispatch.dispatchId, seq: 3 } })
+    const query = { path: 'delivery', input: { action: 'status', epoch: pending.epoch, requestId: pending.requestId, confirmationId: pending.confirmationId } }
+    expect(calls.slice(3)).toEqual([query, query, query, query])
+    expect(minted()).toBe(ids)
   })
 
   it('keeps a changed-content rejection local to the confirmation card without dispatching or touching drafts', async () => {
     const { g, calls, edit } = harness()
     const key = edit('Rejected changed body'); await g.prepareDelivery(); await g.confirmDelivery(key)
-    g.call = async (path: string, input: any) => { calls.push({ path, input }); if (input.action === 'dispatch') throw Object.assign(new Error('changed'), { status: 409 }); return receipt(input, input.action === 'confirm' ? 'confirmed' : 'prepared') }
+    g.call = async (path: string, input: any) => { calls.push({ path, input }); if (input.action === 'dispatch') throw Object.assign(new Error('changed'), { status: 409, code: 'delivery_confirmation_changed' }); return receipt(input, input.action === 'confirm' ? 'confirmed' : 'prepared') }
     await g.dispatchDelivery(key)
     expect(g.deliveries[key]).toMatchObject({ status: 'confirmed', error: 'DeliveryDispatchChanged' }); expect(g.deliveries[key].dispatch).toBeUndefined()
     expect(g.sessionActionsRef.current[key].text).toBe('Rejected changed body')
@@ -467,7 +499,7 @@ describe('confirmed delivery dispatch UI contracts', () => {
   })
 
   it('dispatches through only the delivery route with no Agent, send or composer side effect, and ships localized states', () => {
-    for (const name of ['dispatchDelivery', 'deliveryConfirmationView']) {
+    for (const name of ['dispatchDelivery', 'checkDeliveryStatus', 'deliveryConfirmationView']) {
       const value = initializer(name)
       expect(value, name).not.toMatch(/followup|steer\(|inject\(|agent\.cancel|call\('command'|call\('session-action'|updateComposer|composerRef/)
     }
@@ -558,11 +590,13 @@ describe('stop operation in the same confirmation card (human confirm, real Host
     expect(h.g.deliveries[key]).toMatchObject({ status: 'confirmed', dispatchStatus: 'dispatch_unknown', error: 'DeliveryStopUnknown' })
     const unknown = JSON.stringify(h.g.deliveryConfirmationView())
     expect(unknown).toContain('DeliveryStopUnknown'); expect(unknown).toContain('DeliveryQueryDispatch'); expect(unknown).not.toContain('DeliveryStopInterrupted')
-    h.g.call = async (path: string, input: any) => { h.calls.push({ path, input }); return dispatchReceipt(input, 'interrupted', { seq: 3, at: 200, updatedAt: 210 }) }
-    await h.g.dispatchDelivery(key)
-    expect(h.g.deliveries[key]).toMatchObject({ dispatchStatus: 'interrupted', dispatch: { state: 'interrupted', seq: 3 } })
-    expect(h.calls.filter(value => value.input?.action === 'dispatch')).toHaveLength(2)
-    expect(h.g.deliveries[key].dispatch.requestId).toBe(h.g.deliveries[key].pending.requestId)
+    const { pending } = h.g.deliveries[key]
+    h.g.call = async (path: string, input: any) => { h.calls.push({ path, input }); return dispatchReceipt(pending, 'interrupted', { seq: 3, at: 200, updatedAt: 210 }) }
+    await h.g.checkDeliveryStatus(key)
+    expect(h.g.deliveries[key]).toMatchObject({ dispatchStatus: 'interrupted', dispatch: { state: 'interrupted', stopEvidence: 'turn-aborted', completed: null, seq: 3 } })
+    expect(h.calls.filter(value => value.input?.action === 'dispatch')).toHaveLength(1)
+    expect(h.calls.at(-1)).toEqual({ path: 'delivery', input: { action: 'status', epoch: pending.epoch, requestId: pending.requestId, confirmationId: pending.confirmationId } })
+    expect(h.g.deliveries[key].dispatch.requestId).toBe(pending.requestId)
   })
 
   it('rejects forged stop receipts instead of claiming interruption', async () => {

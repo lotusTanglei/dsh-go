@@ -5,7 +5,8 @@ import { deflateSync } from 'node:zlib'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { defaults, resolveConfig, type Config } from '../../src/config.js'
-import { createRuntime, type RuntimeContext } from '../../src/runtime.js'
+import { setPaused } from '../../src/engine/pause.js'
+import { dshHostVersion, createRuntime, type RuntimeContext } from '../../src/runtime.js'
 import { encodeJson, openStore, type Store } from '../../src/store/index.js'
 import type { TicketBrief } from '../../src/domain/ticket.js'
 import type { Report } from '../../src/engine/report.js'
@@ -44,7 +45,7 @@ const approve = (plan: AdmissionPlanDTO) => ({ epoch: plan.epoch, requestId: pla
 async function drainTasks() { for (let i = 0; i < 4; i++) await new Promise<void>(done => setImmediate(done)) }
 
 /** Real on-disk SQLite + explicit fake Host. No provider/service is reachable. */
-function fixture(options: { production?: boolean; config?: Partial<Config>; attachments?: boolean; userQuestions?: boolean; sessionWork?: { records: any[]; values: Map<string, Record<string, unknown>>; reads: string[]; denied?: Set<string>; projects?: Array<{id:string;title:string;sessionIds:string[]}> } } = {}) {
+function fixture(options: { production?: boolean; config?: Partial<Config>; attachments?: boolean; userQuestions?: boolean; sessionHost?: 'legacy' | 'rc.5' | 'no-list' | 'no-projection'; sessionWork?: { records: any[]; values: Map<string, Record<string, unknown>>; reads: string[]; denied?: Set<string>; projects?: Array<{id:string;title:string;sessionIds:string[]}> } } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'workspace-runtime-')))
   const config = resolveConfig({ ...defaults, stateDir: dir, dbPath: '', lockPath: '', workRoot: '', sources: [],
     confirm: 'always', watchdogIntervalMs: 60_000, ...options.config } as Config)
@@ -54,13 +55,17 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
   const listeners = new Map<string, Set<(...args: any[]) => unknown>>()
   const missingSessions = new Set<string>()
   const interruptions: Array<{ id: string; ticketState?: unknown; currentAssignment?: unknown; assignmentState?: unknown; endedReason?: unknown }> = []
+  const cancelFaults = new Map<string, string>()
   const calls = { followup: [] as Message[], inject: [] as Message[], realActivation: vi.fn(), model: vi.fn(), modelCall: vi.fn(), listProviders: vi.fn(), listModels: vi.fn(), resume: vi.fn(), cancel: vi.fn(), history: vi.fn(), snapshots: [] as Array<{ id: string; keys: string[] }>, saveImage: [] as Array<{ data: Uint8Array; mediaType: string; name?: string; ref: any }>, userAnswers: [] as Array<{ sessionId: string; callId: string; answers: any }> }
   // Exact Fake Host visual capability: null/undefined modalities are an honest unknown.
   let imageModalities: readonly string[] | null = ['text', 'image']
   let durable = true, modelVerified = true, turns = 0, modelWait: (() => Promise<void>) | undefined
+  let onUpload: (() => void) | undefined
   let saveImageFailure: Error | undefined = undefined
   // Explicit fake Host state for cold wake: persisted headers, projected model selection, mount outcome.
   const headers = new Map<string, any>(), wakeSelections = new Map<string, any>(), wakeReceived = new Map<string, { followup: Message[]; inject: Message[]; steer: Message[] }>()
+  const observationsOpened: string[] = [], observationsDisposed: string[] = []
+  let wakeProjectionStale = false
   const mountedPresets: string[] = [], disposedHandles: string[] = [], createdSessions: string[] = []
   const modelSet = vi.fn()
   let resumeMode: 'ok' | 'conflict' | 'unavailable' | 'fail' = 'ok'
@@ -98,7 +103,8 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
   }
   const agentDefaultModel = { currentSelection() { return { provider: 'fake-provider', model: 'fake-model', reasoningEffort: 'medium' } } }
   const sessionPersistence = { backend: 'fake' }
-  const llm = { listProviders() { calls.listProviders(); return [{ id: 'fake-provider', name: 'Fake provider' }] },
+  const validateChat = vi.fn(async (_route: unknown) => {})
+  const llm = { resolveCallConfig: validateChat, listProviders() { calls.listProviders(); return [{ id: 'fake-provider', name: 'Fake provider' }] },
     async listModels(provider: string) { calls.listModels(provider); return ['fake-model', 'stage-model'].map(id => ({ provider, id, name: id })) },
     async resolveModelInfo(provider: string, model: string) {
       calls.model(provider, model)
@@ -153,30 +159,31 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
     },
   }
   const services: Record<string, any> = { agentPresets, agentDefaultModel, sessionPersistence, llm, ...(options.userQuestions === false ? {} : { userQuestions }) }
+  const project = (session: { id: string }, keys: readonly string[]) => {
+    calls.snapshots.push({ id: session.id, keys: [...keys] })
+    const projected = options.sessionWork?.values.get(session.id) ?? {}
+    const values: Record<string, unknown> = {}
+    let asOfSeq = questionState(session.id).asOfSeq
+    if (wakeProjectionStale && keys.includes('modelSelection')) asOfSeq++
+    for (const key of keys) {
+      if (key === 'agentPreset') { values.agentPreset = headers.get(session.id)?.agentPreset ?? null; continue }
+      if (key === 'modelSelection') { values.modelSelection = { lastUsed: wakeSelections.get(session.id) ?? null, next: null }; continue }
+      if (key === 'userQuestions') {
+        const state = questionState(session.id)
+        values.userQuestions = { active: structuredClone(state.active), settled: structuredClone(state.settled) }
+        continue
+      }
+      if (key in projected) values[key] = projected[key]
+    }
+    return { asOfSeq, values }
+  }
+  const legacySessionHost = options.sessionHost === undefined || options.sessionHost === 'legacy'
   const ctx: RuntimeContext = {
     ...(options.userQuestions === false ? {} : { userQuestions }),
     workspaceRegistry: { list: () => options.sessionWork?.projects ?? [] },
     remoteAccess: { allows({id}) { return !options.sessionWork?.denied?.has(id) } },
     get(name: string) { return name === 'sessionPersistence' ? (persistenceAvailable ? sessionPersistence : undefined) : services[name] },
-    sessionProjections: { snapshot(session, keys) {
-      calls.snapshots.push({ id: session.id, keys: [...keys] })
-      const projected = options.sessionWork?.values.get(session.id) ?? {}
-      const values: Record<string, unknown> = {}
-      let asOfSeq = 3
-      for (const key of keys) {
-        if (key === 'agentPreset') { values.agentPreset = headers.get(session.id)?.agentPreset ?? null; continue }
-        if (key === 'modelSelection') { values.modelSelection = { lastUsed: wakeSelections.get(session.id) ?? null, next: null }; continue }
-        if (key === 'userQuestions') {
-          const state = questionState(session.id)
-          values.userQuestions = { active: structuredClone(state.active), settled: structuredClone(state.settled) }
-          asOfSeq = state.asOfSeq
-          continue
-        }
-        if (key in projected) values[key] = projected[key]
-      }
-      // Honor the selected projection keys; no full transcript or settled answers are read.
-      return { asOfSeq, values }
-    } },
+    sessionProjections: options.sessionHost === 'no-projection' ? {} : legacySessionHost ? { snapshot: project } : { getProjections: project },
     effect(factory) { return factory() },
     on(name, callback) {
       const set = listeners.get(name) ?? new Set(); listeners.set(name, set); set.add(callback)
@@ -191,6 +198,7 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
         if (saveImageFailure) throw saveImageFailure
         const ref = { attachmentId: randomUUID(), mediaType: input.mediaType, bytes: input.data.byteLength, width: 1, height: 1, ...(input.name ? { name: input.name } : {}) }
         calls.saveImage.push({ data: new Uint8Array(input.data), mediaType: input.mediaType, ...(input.name ? { name: input.name } : {}), ref })
+        onUpload?.()
         return ref
       },
     } }),
@@ -256,20 +264,29 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
       },
     },
     sessionQuery: {
-      async listSessions() { return options.sessionWork?.records ?? [] },
-      async inspectSession(id, read) { options.sessionWork?.reads.push(id); return read({ id, header: headers.get(id) ?? {} }) },
+      ...(options.sessionHost === 'no-list' ? {} : { async listSessions() { return options.sessionWork?.records ?? [] } }),
+      ...(legacySessionHost ? { async inspectSession<T>(id: string, read: (session: any) => T) { options.sessionWork?.reads.push(id); return read({ id, header: headers.get(id) ?? {} }) } } : {
+        async observeSession(id: string, input: { signal?: AbortSignal; projectionMode: 'none' }) {
+          input.signal?.throwIfAborted()
+          expect(input.projectionMode).toBe('none')
+          options.sessionWork?.reads.push(id); observationsOpened.push(id)
+          return { header: { id }, cursor: questionState(id).asOfSeq, data: { id }, [Symbol.dispose]() { observationsDisposed.push(id) } }
+        },
+      }),
       async readSession(id) {
       calls.history(id)
       const events = logs.get(id)
       if (!events || missingSessions.has(id)) throw Object.assign(new Error('missing fake session'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' })
       const header = headers.get(id) ?? (id === router?.id ? { id, agentPreset: 'dsh-superagent-router' } : { id, cwd: '/tmp/fake-target', agentPreset: 'dsh-preset-target' })
+      if (cancelFaults.get(id) === "missing-list") return { session:{ ...header },events:null } as any
+      if (cancelFaults.get(id) === "different-session") return { session:{ ...header, id:"other" },events:[] } as any
       return { session: { ...header }, events: [...events] }
     } },
   }
-  services.attachments = ctx.attachments
+  Object.assign(services, { attachments: ctx.attachments, sessionProjections: ctx.sessionProjections, remoteAccess: ctx.remoteAccess, workspaceRegistry: ctx.workspaceRegistry })
   // Match Cordis sibling-service access: optional services exist only through get().
   // Existing image/answer tests must exercise that path instead of permissive object reads.
-  for (const name of ['agentDefaultModel', 'attachments', 'userQuestions']) {
+  for (const name of ['agentDefaultModel', 'attachments', 'userQuestions', 'sessionProjections', 'remoteAccess', 'workspaceRegistry']) {
     Object.defineProperty(ctx, name, { get() { throw new Error(`cannot get property "${name}" without inject`) } })
   }
   // legacyInput is deliberately omitted: this exercises the new workspace path.
@@ -284,10 +301,12 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
     }
   })
   return {
-    get store() { return store }, get runtime() { return runtime }, calls, workers: workerHandles, interruptions,
+    get store() { return store }, get runtime() { return runtime }, calls, validateChat, workers: workerHandles, interruptions,
+    observationsOpened, observationsDisposed, staleWakeProjection() { wakeProjectionStale = true },
     questionState, setAnswerMode(value: 'ok' | 'false' | 'throw' | 'reply-queued' | 'bad') { answerMode = value },
     setAnswerAdmits(value: boolean) { answerAdmits = value },
     stateDir: () => dir, setImageModalities(value: readonly string[] | null) { imageModalities = value }, setSaveImageFailure(value: Error | undefined) { saveImageFailure = value },
+    onUpload(fn: () => void) { onUpload = fn },
     imageOriginalPath: (digestHex: string) => join(dir, 'image-originals', digestHex + '.png'),
     mountedPresets, disposedHandles, createdSessions, modelSet, wakeReceived, headers, wakeSelections,
     seedExternal(id: string) { logs.set(id, []); const agent: any = { id, status: 'idle', session: { id, header: {} }, model: { current: vi.fn(() => ({ provider: 'original-provider', model: 'original-model' })), set: vi.fn() }, answer: vi.fn(), steer: vi.fn(), followup: vi.fn() }; agents.set(id, agent); return agent },
@@ -303,7 +322,7 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
       return { assignmentId, sessionId, agent }
     },
     /** An already-live ordinary managed target with real Host operation semantics. */
-    seedLiveTarget(sessionId: string, options: { failFollowup?: boolean; failCancel?: boolean; abortOnCancel?: boolean; keepTurnOpenOnCancel?: boolean } = {}) {
+    seedLiveTarget(sessionId: string, options: { failFollowup?: boolean; failCancel?: boolean; abortOnCancel?: boolean; keepTurnOpenOnCancel?: boolean; afterCancel?: "missing-list" | "different-session" | "abort-then-start" } = {}) {
       logs.set(sessionId, [])
       const received = { followup: [] as Message[], inject: [] as Message[], steer: [] as Message[] }
       const agent: any = {
@@ -322,6 +341,11 @@ function fixture(options: { production?: boolean; config?: Partial<Config>; atta
         cancel(cause: any) {
           calls.cancel(cause)
           if (options.failCancel) throw new Error('Host cancel outcome lost')
+          if (options.afterCancel) cancelFaults.set(sessionId, options.afterCancel)
+          if (options.afterCancel === "abort-then-start") {
+            append(sessionId, "turn/end", { turn: 0, reason: { kind: "interrupted" } })
+            append(sessionId, "turn/start", { turn: 1 })
+          }
           if (options.abortOnCancel) append(sessionId, 'turn/end', { turn: 0, reason: { kind: 'aborted' } })
           if (options.keepTurnOpenOnCancel) append(sessionId, 'turn/start', { turn: 1 })
         },
@@ -452,6 +476,31 @@ function settled(result: any, kind: string, requestId: string) {
 }
 
 describe('workspace runtime: real SQLite and explicitly fake Host contract', () => {
+  it('exposes interface availability and only public DSH package metadata, never Host grant or human verification', async () => {
+    const f = fixture({ sessionHost: 'no-projection' }); await f.runtime.ready
+    const dir = mkdtempSync(join(tmpdir(), 'go-host-version-'))
+    try {
+      expect(dshHostVersion(dir)).toBeNull()
+      expect(dshHostVersion('relative/metadata')).toBeNull()
+      writeFileSync(join(dir, 'package.json'), 'not valid JSON /Users/private')
+      expect(dshHostVersion(dir)).toBeNull()
+      writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh' }))
+      expect(dshHostVersion(dir)).toBeNull()
+      for (const version of ['1.2.3-rc.7', '1.2.3', '0.0.0']) {
+        writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@deepseek-ai/dsh', version, unrelated: 'SECRET-HOST-TEXT' }))
+        expect(dshHostVersion(dir)).toBe(version)
+      }
+      for (const manifest of [{ name: 'another-plugin', version: '1.2.3' }, { name: '@deepseek-ai/dsh', version: '1.2.3-SECRET-HOST-TEXT' }]) {
+        writeFileSync(join(dir, 'package.json'), JSON.stringify(manifest)); expect(dshHostVersion(dir)).toBeNull()
+      }
+      const health = await f.runtime.panelPorts.health() as any
+      expect(health.host).toMatchObject({ compatibility: 'unverified', capabilities: { sessionRead: false, sessionControl: false, approval: false } })
+      expect(health.permissions).toMatchObject({ state: 'unverified', reason: 'requires_target_confirmation' })
+      expect(health.audit.events).toEqual([])
+      expect(JSON.stringify(health)).not.toContain(dir)
+    } finally { rmSync(dir, { force: true, recursive: true }) }
+  })
+
   it('G3 wires exact PNG originals and target binding without delivery, revoking even after scope restoration', async () => {
     const observations = observation(), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
     const epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch), original = rasterPNG()
@@ -534,8 +583,8 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(f.calls.realActivation).not.toHaveBeenCalled(); expect(f.calls.resume).not.toHaveBeenCalled(); expect(f.calls.modelCall).not.toHaveBeenCalled()
   })
 
-  it('G8 answers one exact continued call through the installed Host seam and never re-answers or re-reads', async () => {
-    const observations = observation({ active: [{ callId: 'call-one', state: 'continued', questions: [{ id: 'q', question: 'Choose scope', options: [{ label: 'A' }, { label: 'B' }] }] }], settled: [{ answers: ['PRIVATE HISTORY ANSWER'] }] }), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+  it.each(['legacy', 'rc.5'] as const)('G8 answers one exact continued call through %s Host APIs and never re-answers or re-reads', async sessionHost => {
+    const observations = observation({ active: [{ callId: 'call-one', state: 'continued', questions: [{ id: 'q', question: 'Choose scope', options: [{ label: 'A' }, { label: 'B' }] }] }], settled: [{ answers: ['PRIVATE HISTORY ANSWER'] }] }), f = fixture({ production: true, sessionHost, sessionWork: observations }); await f.runtime.ready
     const agent = f.seedExternal(observations.id)
     const epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch)
     f.calls.history.mockClear()
@@ -560,10 +609,12 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(JSON.stringify(receipt)).not.toContain('PRIVATE EXACT ANSWER')
     expect(f.calls.realActivation).not.toHaveBeenCalled(); expect(f.calls.resume).not.toHaveBeenCalled(); expect(f.calls.modelCall).not.toHaveBeenCalled()
     expect(agent.steer).toHaveBeenCalledTimes(1)
+    if (sessionHost === 'rc.5') expect(f.observationsOpened.length).toBeGreaterThan(0)
+    expect(f.observationsDisposed).toEqual(f.observationsOpened)
   })
 
-  it('G8 reconciles an uncertain Host answer only from exact settlement and never answers twice', async () => {
-    const observations = observation({ active: [{ callId: 'call-one', state: 'continued', questions: [{ id: 'q', question: 'Choose scope', options: [{ label: 'A' }] }] }] }), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+  it('G8 reconciles an uncertain rc.5 Host answer only from exact settlement and never answers twice', async () => {
+    const observations = observation({ active: [{ callId: 'call-one', state: 'continued', questions: [{ id: 'q', question: 'Choose scope', options: [{ label: 'A' }] }] }] }), f = fixture({ production: true, sessionHost: 'rc.5', sessionWork: observations }); await f.runtime.ready
     f.seedExternal(observations.id)
     const epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch)
     const listed: any = await f.runtime.panelPorts.sessionDecision({ action: 'list', epoch, target })
@@ -700,11 +751,22 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(f.calls.realActivation).not.toHaveBeenCalled()
   })
 
+  it.each(['no-list', 'no-projection'] as const)('keeps workspace ready but denies ordinary Session lookups on %s Hosts', async sessionHost => {
+    const observations = observation(), f = fixture({ production: true, sessionHost, sessionWork: observations }); await f.runtime.ready
+    const workspace = await f.runtime.panelPorts.workspace()
+    expect(workspace).toMatchObject({ state: 'ready', sessionWork: { state: 'unavailable', total: null, items: [], error: 'session_work_unavailable' } })
+    const code = sessionHost === 'no-list' ? 'session_host_list_unavailable' : 'session_host_projection_unavailable'
+    await expect(f.runtime.panelPorts.sessionLocate({ epoch: workspace.epoch, text: 'Repair callback' })).rejects.toMatchObject({ status: 503, code })
+    expect(observations.reads).toEqual([])
+    expect(f.calls.userAnswers).toEqual([])
+    expect(f.calls.resume).not.toHaveBeenCalled()
+  })
+
   it('defaults to read-only ordinary session work and persists manual exclusion without a Ticket or Agent wake', async () => {
     const external=randomUUID(), fork=randomUUID(), child=randomUUID(), denied=randomUUID()
     const observations={records:[{header:{id:external,createdAt:3}},{header:{id:fork,parentSession:external,createdAt:2}},{header:{id:child,parentSession:external,origin:'subagent',createdAt:4}},{header:{id:denied,createdAt:1}}],
       values:new Map([[external,{title:'Ordinary work',goal:{goal:{objective:'Implement existing project request',phase:'active'},updatedAt:5},todos:[{content:'Check acceptance',status:'in_progress'}]}],[fork,{title:'Ordinary fork',userQuestions:{active:[{state:'continued',questions:[{question:'Choose the target project'}]}],settled:[{answers:['PRIVATE ANSWER']} ]}}]]), reads:[] as string[],denied:new Set([denied]),projects:[{id:'authoritative-project',title:'Existing project',sessionIds:[external,fork]}]}
-    const f=fixture({production:true,sessionWork:observations}); await f.runtime.ready
+    const f=fixture({production:true,sessionHost:'rc.5',sessionWork:observations}); await f.runtime.ready
     expect(observations.reads).toEqual([])
     const first=await f.runtime.panelPorts.workspace(), work=first.sessionWork!
     expect(work).toMatchObject({state:'ready',total:2,excludedTotal:0,scope:'current-host',defaultIncluded:true})
@@ -721,8 +783,12 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     const after=await f.runtime.panelPorts.workspace()
     expect(after.sessionWork).toMatchObject({total:1,excludedTotal:1})
     expect(observations.reads).not.toContain(external)
+    const found=await f.runtime.panelPorts.sessionWork({action:'search',epoch:after.epoch,query:'Existing project'})
+    if (!("items" in found)) throw new Error("search expected")
+    expect(found.items).toContainEqual(expect.objectContaining({kind:'project',key:'authoritative-project'}))
+    expect(found.items.some((row:any)=>row.sessionId===external)).toBe(false)
     const excluded=await f.runtime.panelPorts.sessionWork({action:'list',epoch:after.epoch,view:'excluded'})
-    if (!('items' in excluded) || !('scope' in excluded)) throw new Error('Expected excluded session page')
+    if (!('items' in excluded) || !('excludedTotal' in excluded)) throw new Error('Expected excluded session page')
     expect(excluded.items[0]?.sessionId).toBe(external)
     expect(excluded.items[0]?.project).toEqual({kind:'project',key:'authoritative-project',name:'Existing project'})
     await f.runtime.panelPorts.sessionWork({action:'set-included',epoch:after.epoch,sessionId:external,included:true,revision:excluded.revision!})
@@ -789,6 +855,40 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(observations.reads).toEqual([]); expect(f.calls.resume).not.toHaveBeenCalled(); expect(f.calls.realActivation).not.toHaveBeenCalled()
   })
 
+  it('selects the live Go Agent only, checks the provider config and reads the choice back through workspace', async () => {
+    const f = fixture(); await f.runtime.ready
+    const agent: any = f.router(), before = await f.runtime.panelPorts.workspace()
+    let active = agent.model.current()
+    agent.model.current = () => active
+    agent.model.select = vi.fn((choice: any) => { active = choice })
+    const ports = f.runtime.panelPorts, epoch = before.epoch
+    const catalog = await ports.chatModels({ action: 'list', epoch })
+    expect(catalog).toMatchObject({ revision: before.model.revision, current: { provider: 'fake-provider', model: 'fake-model' } })
+    if (!('items' in catalog)) throw new Error('Missing model directory')
+    expect(catalog.items.map((v: any) => v.model)).toEqual(['fake-model', 'stage-model'])
+    const select = { action: 'select' as const, epoch, provider: 'fake-provider', model: 'stage-model', revision: catalog.revision }
+    await expect(ports.chatModels({ ...select, model: 'invented' })).rejects.toMatchObject({ code: 'chat_model_invalid' })
+    await expect(ports.chatModels({ ...select, epoch: 'stale' })).rejects.toMatchObject({ code: 'epoch_mismatch' })
+    expect(agent.model.select).not.toHaveBeenCalled()
+    const result = await ports.chatModels(select)
+    expect(f.validateChat).toHaveBeenCalledWith({ provider: select.provider, model: select.model })
+    expect(agent.model.select).toHaveBeenCalledWith({ provider: select.provider, model: select.model })
+    expect((await ports.workspace()).model).toMatchObject({ available: true, current: { provider: select.provider, model: select.model }, revision: result.revision })
+    await expect(ports.chatModels(select)).rejects.toMatchObject({ code: 'chat_model_changed' })
+    expect(f.workers).toHaveLength(0); expect(f.calls.followup).toEqual([]); expect(f.modelSet).not.toHaveBeenCalled()
+  })
+  it('does not apply an invalid, running or concurrently changed Go selection', async () => {
+    const f = fixture(); await f.runtime.ready
+    const agent: any = f.router(), ports = f.runtime.panelPorts, view = await ports.workspace()
+    agent.model.select = vi.fn()
+    const request = { epoch: view.epoch, action: 'select' as const, provider: 'fake-provider', model: 'stage-model', revision: view.model.revision }
+    f.validateChat.mockRejectedValueOnce(new Error('private error'))
+    await expect(ports.chatModels(request)).rejects.toMatchObject({ code: 'chat_model_unavailable' })
+    agent.status = 'running'; await expect(ports.chatModels(request)).rejects.toMatchObject({ code: 'chat_model_busy' }); agent.status = 'idle'
+    f.validateChat.mockImplementationOnce(async () => { agent.model.current = () => ({ provider: 'fake-provider', model: 'external-change' }) })
+    await expect(ports.chatModels(request)).rejects.toMatchObject({ code: 'chat_model_changed' })
+    expect(agent.model.select).not.toHaveBeenCalled()
+  })
   it('is cold at ready and exposes workspace/conversation without waking a model or starting a Worker', async () => {
     const h = fixture(); await h.runtime.ready
     const workspace = await h.runtime.panelPorts.workspace()
@@ -830,6 +930,22 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(h.workers).toHaveLength(0); expect(h.calls.realActivation).not.toHaveBeenCalled()
   })
 
+  it('retains one paused approval without executing on registration or recovery', async () => {
+    const h = fixture(), receipt = await h.runtime.panelPorts.command(await h.input())
+    h.admit(receipt)
+    const plan = await h.propose()
+    setPaused(h.store, true)
+    const approval = await h.runtime.panelPorts.admission(approve(plan))
+    expect(approval).toMatchObject({ state: 'approved', blockedReason: 'admission_paused', workItem: { targetRef: plan.planId, state: 'blocked', blockedReason: 'admission_paused' } })
+    expect(await h.runtime.panelPorts.admission(approve(plan))).toEqual(approval)
+    h.endTurn()
+    await h.restart({ production: true })
+    if (!('workItem' in approval)) throw new Error('Missing confirmed item')
+    expect((await h.runtime.panelPorts.workspace()).workItems).toEqual([approval.workItem])
+    expect(h.store.repos.assignment.all()).toHaveLength(0)
+    expect(h.store.repos.ticket.all()).toHaveLength(0)
+  })
+
   it('requires a trusted current new-task turn and approval of the exact immutable plan before one ticket exists', async () => {
     const h = fixture(), input = await h.input(), receipt = await h.runtime.panelPorts.command(input)
     expect(await h.runtime.invoke('ticket_create', { brief: brief() }, { agent: h.router() })).toMatchObject({ ok: false, code: 'no_active_command' })
@@ -837,13 +953,21 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(await h.runtime.invoke('ticket_create', { brief: brief() }, { agent: { id: h.router().id } })).toMatchObject({ code: 'SA_ROUTER_IDENTITY_REQUIRED' })
     const plan = await h.propose()
     expect(h.store.repos.ticket.all()).toEqual([]); expect(h.store.repos.eval.all()).toEqual([])
+    expect((await h.runtime.panelPorts.workspace()).workItems).toEqual([])
     expect((await h.runtime.panelPorts.workspace()).admissions).toContainEqual(expect.objectContaining({ planId: plan.planId, state: 'pending' }))
     for (const patch of [{ fingerprint: '0'.repeat(64) }, { requestId: randomUUID() }, { epoch: randomUUID() }]) {
       await expect(h.runtime.panelPorts.admission({ ...approve(plan), ...patch })).rejects.toMatchObject({ status: 409 })
     }
     const consumed = await h.runtime.panelPorts.admission(approve(plan))
-    expect(consumed).toMatchObject({ state: 'consumed', ticketId: `ticket:admission:${plan.planId}` })
+    expect(consumed).toMatchObject({ state: 'consumed', ticketId: `ticket:admission:${plan.planId}`, workItem: { target: 'agent-task', targetRef: plan.planId, state: 'registered' } })
     expect(await h.runtime.panelPorts.admission(approve(plan))).toEqual(consumed)
+    const identity = { epoch: plan.epoch, action: 'list' as const }
+    const page = await h.runtime.panelPorts.workItemViews(identity)
+    expect(page).toMatchObject({ total: 1, items: [{ id: ('workItem' in consumed ? consumed.workItem.id : ''), lineage: { ticketId: consumed.ticketId } }] })
+    const record = await h.runtime.panelPorts.workItemViews({ ...identity, action: 'detail', id: ('workItem' in consumed ? consumed.workItem.id : '') })
+    expect(record).toMatchObject({ objective: brief().goal, source: { kind: 'admission' }, open: { allowed: false } })
+    await expect(h.runtime.panelPorts.workItemViews({ ...identity, epoch: randomUUID() })).rejects.toMatchObject({ code: 'epoch_mismatch' })
+    expect((await h.runtime.panelPorts.workspace()).workItems).toEqual([expect.objectContaining({ target: 'agent-task', targetRef: plan.planId, state: 'registered' })])
     expect(h.store.repos.ticket.all()).toHaveLength(1); expect(h.store.repos.eval.all()).toHaveLength(1); expect(h.store.repos.decision.all()).toHaveLength(1)
     expect(h.store.repos.ticket.get(consumed.ticketId!)!.brief_json).toEqual(brief())
     expect(h.store.repos.ticket.get(consumed.ticketId!)!.mandate_json).toMatchObject({ via: 'admission', strength: 'explicit', grantedBy: { id: 'human', bot: false } })
@@ -923,17 +1047,71 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(page.items.filter(item => item.id === receipt.messageId)).toEqual([expect.objectContaining({ stage: 'admitted' })])
   })
 
-  it('publishes a structured acceptance summary through Outbox without another human message or model wake', async () => {
+  it('publishes a structured report for owner review without completing work or waking a model', async () => {
     const h = fixture(), task = await h.task(), assignmentId = await h.start(task.ticketId)
     const humanCalls = h.calls.followup.length
     h.workers[0]!.result.resolve({ structured: report() }); await drainTasks()
-    expect(h.store.repos.ticket.get(task.ticketId)).toMatchObject({ state: 'ended', outcome: 'completed' })
+    expect(h.runtime.diagnostics().tickets).toContainEqual({ id: task.ticketId, state: 'waiting_human', outcome: null })
     expect(h.store.repos.assignment.get(assignmentId)).toMatchObject({ state: 'ended', ended_reason: 'ready', report_json: report() })
     expect(h.store.repos.outbound.all()).toEqual([expect.objectContaining({ state: 'sent', ticket_id: task.ticketId, idempotency_key: `superagent-result:v1:${assignmentId}` })])
     const page = await h.runtime.panelPorts.conversation({ epoch: task.input.epoch })
     expect(page.items.filter(item => item.kind === 'notice')).toEqual([expect.objectContaining({ text: expect.stringContaining('A1: passed — Focused synthetic assertion passed') })])
-    expect(page.items.find(item => item.kind === 'notice')!.text).toContain('Result: completed')
+    expect(page.items.find(item => item.kind === 'notice')!.text).toContain('Awaiting owner review')
     expect(h.calls.followup).toHaveLength(humanCalls); expect(h.calls.inject).toHaveLength(1); expect(h.calls.realActivation).not.toHaveBeenCalled()
+  })
+
+  it('allows only the owner to accept the exact persisted report after restart, once', async () => {
+    const h = fixture(), task = await h.task(), assignmentId = await h.start(task.ticketId)
+    const { epoch } = task.input, lookup = { action: 'status' as const, epoch, ticketId: task.ticketId }
+    const worker = { id: h.store.repos.assignment.get(assignmentId)!.session_id }
+    h.workers[0]!.result.resolve({ structured: report() }); await drainTasks()
+    const before = h.runtime.diagnostics()
+    const pending = await h.runtime.panelPorts.ticketReview(lookup)
+    expect(pending).toMatchObject({ ticketState: 'waiting_human', outcome: null, canAccept: true, review: { state: 'pending', assignmentId }, report: report() })
+    const ownerPage = () => h.runtime.panelPorts.workItemViews({ action: 'list', epoch })
+    expect(await ownerPage()).toMatchObject({ total: 1, items: [{ state: 'review', lineage: { ticketId: task.ticketId } }] })
+    const findings = await ownerPage()
+    if (!findings || !('items' in findings)) throw new Error('missing_owner_task_page')
+    const proof = await h.runtime.panelPorts.workItemViews({ action: 'detail', epoch, id: findings.items[0]!.id })
+    expect(proof).toMatchObject({ artifacts: expect.arrayContaining([expect.objectContaining({ kind: 'assignment-report', version: pending.review!.reportRevision, source: expect.objectContaining({ assignmentId }) })]), open: { allowed: false } })
+    expect(h.runtime.diagnostics()).toEqual(before)
+    const accept = { ...lookup, action: 'accept' as const, assignmentId, reportRevision: pending.review!.reportRevision }
+    for (const agent of [h.router(), worker]) {
+      expect(await h.runtime.invoke('ticket_review', accept, { agent })).toMatchObject({ ok: false, code: 'SA_REVIEW_REQUIRES_OWNER' })
+    }
+    await expect(h.runtime.panelPorts.ticketReview({ ...accept, epoch: randomUUID() })).rejects.toMatchObject({ code: 'epoch_mismatch' })
+    await expect(h.runtime.panelPorts.ticketReview({ ...accept, assignmentId: randomUUID() })).rejects.toMatchObject({ code: 'ticket_review_stale' })
+    await expect(h.runtime.panelPorts.ticketReview({ ...accept, reportRevision: '0'.repeat(64) })).rejects.toMatchObject({ code: 'ticket_review_stale' })
+    await h.restart()
+    expect(await h.runtime.panelPorts.ticketReview(lookup)).toEqual(pending)
+    const results = await Promise.allSettled([h.runtime.panelPorts.ticketReview(accept), h.runtime.panelPorts.ticketReview(accept)])
+    expect(results).toEqual([
+      { status: 'fulfilled', value: expect.objectContaining({ ticketState: 'ended', outcome: 'completed', review: expect.objectContaining({ state: 'accepted' }) }) },
+      { status: 'rejected', reason: expect.objectContaining({ code: 'ticket_review_stale' }) },
+    ])
+    expect(h.store.repos.ticket.get(task.ticketId)).toMatchObject({ ended_by: 'human' })
+    expect(await ownerPage()).toMatchObject({ total: 1, items: [{ state: 'succeeded' }] })
+    expect(h.store.repos.audit.all().filter(row => row.action === 'ticket.review_decided')).toEqual([expect.objectContaining({ actor: 'panel-owner' })])
+    expect(h.workers).toHaveLength(1)
+  })
+
+  it.each([['return', 'returned'], ['supplement', 'supplement_requested']] as const)('records owner %s without creating or resuming another Agent', async (action, state) => {
+    const h = fixture(), task = await h.task(), assignmentId = await h.start(task.ticketId)
+    h.workers[0]!.result.resolve({ structured: report({ acceptance: [{ id: 'A1', result: 'failed', evidence: 'Fixture test failed' }] }) }); await drainTasks()
+    const lookup = { action: 'status' as const, epoch: task.input.epoch, ticketId: task.ticketId }
+    const pending = await h.runtime.panelPorts.ticketReview(lookup)
+    const fence = { ...lookup, assignmentId, reportRevision: pending.review!.reportRevision }
+    await expect(h.runtime.panelPorts.ticketReview({ ...fence, action: 'accept' })).rejects.toMatchObject({ code: 'ticket_report_not_acceptable' })
+    const reason = 'Please resolve the failing criterion without changing scope.'
+    const decision = await h.runtime.panelPorts.ticketReview({ ...fence, action, reason })
+    expect(decision).toMatchObject({ ticketState: 'waiting_human', outcome: null, canAccept: false, review: { state, reason } })
+    await h.runtime.panelPorts.command(await h.input('Ordinary task note, not a fresh confirmation', { intent: 'ticket-input', ticketId: task.ticketId }))
+    await h.restart(); await h.runtime.tick()
+    expect(await h.runtime.panelPorts.ticketReview(lookup)).toEqual(decision)
+    await expect(h.runtime.panelPorts.ticketReview({ ...fence, action, reason })).rejects.toMatchObject({ code: 'ticket_review_stale' })
+    expect(await h.runtime.startAssignment(task.ticketId)).toMatchObject({ ok: false })
+    expect(h.workers).toHaveLength(1); expect(h.calls.resume).not.toHaveBeenCalled()
+    expect(h.runtime.diagnostics().assignments).toEqual([expect.objectContaining({ id: assignmentId, state: 'ended' })])
   })
 
   it('retains unknown result delivery with false flush, then recovers exactly one notice and one Outbox row', async () => {
@@ -1000,6 +1178,7 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(await h.runtime.startAssignment(task.ticketId)).toMatchObject({ ok: false, code: 'SA_EXECUTION_BOUNDARY_UNVERIFIED' })
     expect(await h.runtime.invoke('assignment_start', { ticketId: task.ticketId }, { agent: h.router() })).toMatchObject({ ok: false, code: 'SA_EXECUTION_BOUNDARY_UNVERIFIED' })
     const fresh = await h.task('Fresh approved work is still execution gated')
+    expect((await h.runtime.panelPorts.workspace()).workItems).toContainEqual(expect.objectContaining({ targetRef: fresh.plan.planId, state: 'blocked', blockedReason: 'SA_EXECUTION_BOUNDARY_UNVERIFIED' }))
     expect(await h.runtime.startAssignment(fresh.ticketId)).toMatchObject({ ok: false, code: 'SA_EXECUTION_BOUNDARY_UNVERIFIED' })
     await h.runtime.tick()
     expect(h.store.repos.assignment.all()).toHaveLength(1)
@@ -1469,7 +1648,7 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
   })
 
   it('wakes a cold target once, then rechecks the woken current model and delivers the image blocks', async () => {
-    const observations = observation(), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+    const observations = observation(), f = fixture({ production: true, sessionHost: 'rc.5', sessionWork: observations }); await f.runtime.ready
     f.seedColdTarget(observations.id), f.setImageModalities(['text', 'image'])
     const epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch), post = httpPanel(f)
     const { images } = await boundImages(f, epoch, target, 1)
@@ -1482,6 +1661,19 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     const received = f.wakeReceived.get(observations.id)!.followup
     expect(received).toHaveLength(1)
     expect(received[0]!.content.slice(1)).toEqual([{ type: 'image', attachment: f.calls.saveImage[0]!.ref }])
+  })
+
+  it('blocks a cold rc.5 wake when the original composition projection is no longer exact', async () => {
+    const observations = observation(), f = fixture({ production: true, sessionHost: 'rc.5', sessionWork: observations }); await f.runtime.ready
+    f.seedColdTarget(observations.id)
+    const epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch), post = httpPanel(f)
+    const input = { epoch, requestId: randomUUID(), confirmationId: randomUUID(), operation: 'continue', text: 'Verify cold wake projection', target, images: [] }
+    await post('delivery', { action: 'prepare', ...input }); await post('delivery', { action: 'confirm', ...input })
+    f.staleWakeProjection()
+    expect((await post('delivery', { action: 'dispatch', ...input })).data).toMatchObject({ state: 'blocked', code: 'delivery_wake_unavailable', accepted: false, woke: false })
+    expect(f.calls.resume).not.toHaveBeenCalled()
+    expect(f.wakeReceived.has(observations.id)).toBe(false)
+    expect(f.observationsDisposed).toEqual(f.observationsOpened)
   })
 
   it.each(['continue', 'supplement', 'steer'] as const)('dispatches one exact %s through the HTTP seam to the live managed target with no completion claim', async operation => {
@@ -1752,6 +1944,66 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(f.calls.resume).not.toHaveBeenCalled(); expect(f.calls.realActivation).not.toHaveBeenCalled()
   })
 
+  it.each(['continue', 'supplement', 'steer'] as const)('does not accept a matching message ID from another session on %s or on original-ID reconciliation', async operation => {
+    const observations = observation(), f = fixture({ production:true, sessionWork:observations }); await f.runtime.ready
+    const live = f.seedLiveTarget(observations.id), epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch), post = httpPanel(f)
+    const input = { epoch, requestId: randomUUID(), confirmationId: randomUUID(), operation, text: 'original only', target, images: [] }
+    await post('delivery', {action:'prepare',...input}); await post('delivery', {action:'confirm',...input})
+    const realHeader = f.headers.get(observations.id)
+    f.headers.set(observations.id, { ...realHeader, id: randomUUID() })
+    const first = await post('delivery', {action:'dispatch',...input})
+    expect(first.data).toMatchObject({state:'dispatch_unknown', accepted:false, delivered:false, seq:2})
+    expect((await post('delivery', {action:'dispatch',...input})).data).toEqual(first.data)
+    if (realHeader) f.headers.set(observations.id, realHeader); else f.headers.delete(observations.id)
+    expect((await post('delivery', {action:'dispatch',...input})).data).toMatchObject({state:'accepted', seq:3, dispatchId:first.data.dispatchId, messageId:first.data.messageId})
+    expect(Object.values(live.received).flat()).toHaveLength(1); expect(f.calls.resume).not.toHaveBeenCalled()
+  })
+  it.each(['target-swap','agent-replaced','revoked','unavailable'] as const)('does not cancel when pre-cancel identity or membership changes: %s', async fault => {
+    const observations = { ...observation(), denied: new Set<string>() }, f = fixture({production:true,sessionWork:observations}); await f.runtime.ready
+    const live = f.seedLiveTarget(observations.id); live.openTurn()
+    const epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch), post = httpPanel(f)
+    const input = {epoch, requestId:randomUUID(), confirmationId:randomUUID(), operation:'stop' as const, text:'owner cancels the original target', target, images:[]}
+    await post('delivery', {action:'prepare',...input}); await post('delivery', {action:'confirm',...input})
+    f.calls.history.mockImplementationOnce(() => {
+      if (fault === 'agent-replaced') f.seedLiveTarget(observations.id)
+      if (fault === 'revoked') observations.denied.add(observations.id)
+      if (fault === 'target-swap') f.headers.set(observations.id,{id:'other'})
+      if (fault === 'unavailable') throw Error('preflight history unavailable')
+    })
+    const result = await post('delivery', {action:'dispatch',...input})
+    expect(result.data).toMatchObject({state:'blocked',interrupted:false,delivered:false})
+    expect(f.calls.cancel).not.toHaveBeenCalled(); expect(f.calls.resume).not.toHaveBeenCalled()
+    expect(Object.values(live.received).flat()).toEqual([])
+  })
+  it.each(['revoked', 'model-switch', 'instance-switch'] as const)('does not inject confirmed images or upload another after %s during Host storage', async fault => {
+    const observations = { ...observation(), denied: new Set<string>() }, f=fixture({production:true,sessionWork:observations}); await f.runtime.ready
+    f.setImageModalities(['text','image'])
+    const live = f.seedLiveTarget(observations.id), epoch = (await f.runtime.panelPorts.workspace()).epoch, target=await targetInput(f,epoch), post=httpPanel(f)
+    const {images}=await boundImages(f,epoch,target,2)
+    const input={epoch, requestId:randomUUID(),confirmationId:randomUUID(),operation:'supplement' as const,text:'owner image evidence',target,images}
+    await post('delivery',{action:'prepare',...input});await post('delivery',{action:'confirm',...input})
+    f.onUpload(() => {
+      if (fault === 'revoked') observations.denied.add(observations.id)
+      if (fault === 'instance-switch') f.seedLiveTarget(observations.id)
+      if (fault === 'model-switch') live.agent.model.current = () => ({provider:'fake-provider',model:'new-route',reasoningEffort:'medium'})
+    })
+    const first=await post('delivery',{action:'dispatch',...input})
+    expect(first.data).toMatchObject({state:'blocked',accepted:false,delivered:false})
+    expect(f.calls.saveImage).toHaveLength(1);expect(live.received.inject).toHaveLength(0);expect(live.received.followup).toHaveLength(0)
+    observations.denied.clear()
+    await post('delivery',{action:'dispatch',...input}); expect(f.calls.saveImage).toHaveLength(1); expect(live.received.inject).toHaveLength(0)
+    expect(f.modelSet).not.toHaveBeenCalled()
+  })
+  it('does not dispatch through a foreign session handle in the right Agent slot', async () => {
+    const observations=observation(), f=fixture({production:true, sessionWork:observations}); await f.runtime.ready
+    const live = f.seedLiveTarget(observations.id), epoch = (await f.runtime.panelPorts.workspace()).epoch, target=await targetInput(f,epoch), post=httpPanel(f)
+    const input = { epoch, requestId: randomUUID(), confirmationId: randomUUID(), operation: 'continue' as const, text: 'Original only', target, images: [] }
+    await post('delivery',{action:'prepare',...input});await post('delivery',{action:'confirm',...input})
+    live.agent.session.id = randomUUID()
+    expect((await post('delivery', {action:'dispatch',...input})).data).toMatchObject({state:'blocked',code:'delivery_target_changed',accepted:false})
+    expect(live.received.followup).toHaveLength(0); expect(f.calls.resume).not.toHaveBeenCalled()
+  })
+
   it('does not treat a non-durable Host flush as acceptance, then reconciles the committed message from evidence', async () => {
     const observations = observation(), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
     const live = f.seedLiveTarget(observations.id), epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch), post = httpPanel(f)
@@ -1807,6 +2059,20 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     expect(dispatched.data.messageId).toBeUndefined()
     expect(f.calls.cancel).toHaveBeenCalledTimes(1)
     expect(f.calls.followup).toEqual([]); expect(f.calls.inject).toEqual([])
+  })
+
+  it.each(["missing-list", "different-session", "abort-then-start"] as const)("does not infer a stop from %s; retries only read the original record", async fault => {
+    const observations = observation(), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+    const live = f.seedLiveTarget(observations.id, { afterCancel: fault })
+    live.openTurn()
+    const epoch = (await f.runtime.panelPorts.workspace()).epoch, target = await targetInput(f, epoch), post = httpPanel(f)
+    const input = { epoch, requestId: randomUUID(), confirmationId: randomUUID(), operation: 'stop' as const, text: 'Try to stop a running turn', target, images: [] as any[] }
+    await post("delivery", { action:"prepare", ...input }); await post("delivery", { action:"confirm", ...input })
+    const unknown = await post("delivery", { action:"dispatch", ...input })
+    expect(unknown.data).toMatchObject({ state:"dispatch_unknown", interrupted:false, accepted:false, executed:null, completed:null })
+    expect(await post("delivery", {action:"dispatch",...input})).toEqual(unknown)
+    expect(f.calls.cancel).toHaveBeenCalledTimes(1); expect(f.calls.resume).not.toHaveBeenCalled()
+    expect(live.received.followup).toEqual([]); expect(live.received.inject).toEqual([])
   })
 
   it('keeps a cancel with a still-open turn as dispatch_unknown instead of claiming interruption', async () => {
@@ -1881,6 +2147,76 @@ describe('workspace runtime: real SQLite and explicitly fake Host contract', () 
     await f.restart({ production: true, missingRouter: true })
     expect((await httpPanel(f)('delivery', { action: 'dispatch', ...changed })).status).toBe(409)
     expect(f.calls.cancel).not.toHaveBeenCalled(); expect(live.received.followup).toEqual([])
+  })
+
+  it('lets the Router locate scoped session facts and cold-read bounded visible messages without waking the target', async () => {
+    const observations = observation(), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+    const live = f.seedLiveTarget(observations.id)
+    live.emit('user/message', { id: 'user-one', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Please inspect the callback' }] })
+    live.emit('assistant/message', { turn: 0, message: { id: 'assistant-one', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'long text '.repeat(260) }] } })
+    live.emit('assistant/message', { turn: 0, message: { id: 'internal', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'reasoning', text: 'PRIVATE reasoning' }] } })
+    live.emit('user/message', { id: 'answered-question', role: 'user', source: { kind: 'user-question-reply' }, content: [{ type: 'text', text: 'PRIVATE answered question' }] })
+    const work = await f.runtime.invoke('session_work', { query: 'Repair callback', limit: 5 }, { agent: f.router() }) as any
+    expect(work).toMatchObject({ ok: true, code: 'SA_OK', status: 'located', target: { sessionId: observations.id, objective: 'Repair callback' } })
+    const read = await f.runtime.invoke('session_read', { sessionId: observations.id, limit: 1 }, { agent: f.router() }) as any
+    expect(read).toMatchObject({ ok: true, code: 'SA_OK', sessionId: observations.id, limit: 1, maxMessages: 10, maxChars: 2000, hasMore: true, messages: [{ id: 'assistant-one', kind: 'assistant', truncated: true }] })
+    expect(read.messages[0].text).toHaveLength(2000)
+    expect(f.calls.followup).toEqual([]); expect(f.calls.inject).toEqual([]); expect(f.calls.history).toHaveBeenCalledWith(observations.id)
+    expect(JSON.stringify(read)).not.toContain('PRIVATE reasoning')
+    expect(JSON.stringify(read)).not.toContain('PRIVATE answered question')
+  })
+
+  it('bounds visible transcript, redacts sensitive text, and audits only read metadata', async () => {
+    const observations = observation(), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+    const live = f.seedLiveTarget(observations.id)
+    live.emit('user/message', { id: 'user-one', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check https://secret.example/x and Bearer abc.def at /Users/alice/private/callback.txt' }] })
+    live.emit('user/message', { id: 'internal-prompt', role: 'user', source: { kind: 'superagent' }, content: [{ type: 'text', text: 'INTERNAL PROMPT' }] })
+    live.emit('user/message', { id: 'channel-notice', role: 'user', source: { kind: 'superagent-channel', form: 'notice' }, content: [{ type: 'text', text: 'NON-VISIBLE NOTICE' }] })
+    live.emit('assistant/message', { turn: 0, message: { id: 'assistant-one', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'Final conclusion: callback is safe.' }] } })
+    live.emit('assistant/message', { turn: 0, message: { id: 'assistant-reasoning', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'reasoning', text: 'PRIVATE reasoning' }] } })
+    live.emit('assistant/message', { turn: 0, message: { id: 'assistant-tool', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'tool-call', id: 'call-1', name: 'read', input: { path: '/Users/alice/private' } }] } })
+    const read = await f.runtime.invoke('session_read', { sessionId: observations.id }, { agent: f.router() }) as any
+    expect(read).toMatchObject({ ok: true, code: 'SA_OK', limit: 5, hasMore: false })
+    expect(read.messages.map((message: any) => message.id)).toEqual(['user-one', 'assistant-one'])
+    expect(read.messages[0].text).toContain('[REDACTED_URL]')
+    expect(read.messages[0].text).toContain('[REDACTED_SECRET]')
+    expect(read.messages[0].text).toContain('[REDACTED_PATH]')
+    for (const hidden of ['alice', 'INTERNAL PROMPT', 'NON-VISIBLE NOTICE', 'PRIVATE reasoning', 'assistant-tool']) expect(JSON.stringify(read)).not.toContain(hidden)
+    const audits = f.store.repos.audit.all().filter(row => row.action === 'session_read')
+    expect(audits).toHaveLength(1)
+    expect(audits[0]!.detail).toEqual({ sessionId: observations.id, limit: 5, outcome: 'ok', returned: 2, truncated: 0, hasMore: false })
+    expect(JSON.stringify(audits)).not.toContain('callback is safe')
+    expect(JSON.stringify(audits)).not.toContain('Check https')
+    expect(f.calls.followup).toEqual([]); expect(f.calls.inject).toEqual([])
+  })
+
+  it('re-checks scope after the Host read and returns no text when access is lost mid-read', async () => {
+    const observations = { ...observation(), denied: new Set<string>() }, f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+    const live = f.seedLiveTarget(observations.id)
+    live.emit('assistant/message', { turn: 0, message: { id: 'assistant-one', role: 'assistant', source: { kind: 'model', provider: 'fixture', model: 'fixture' }, content: [{ type: 'text', text: 'SECRET CONCLUSION' }] } })
+    f.calls.history.mockImplementationOnce(async () => { observations.denied!.add(observations.id) })
+    const denied = await f.runtime.invoke('session_read', { sessionId: observations.id }, { agent: f.router() }) as any
+    expect(denied).toEqual({ ok: false, code: 'SA_SESSION_SCOPE_DENIED' })
+    expect(JSON.stringify(denied)).not.toContain('SECRET CONCLUSION')
+    const audits = f.store.repos.audit.all().filter(row => row.action === 'session_read')
+    expect(audits).toHaveLength(1)
+    expect(audits[0]!.detail).toMatchObject({ sessionId: observations.id, limit: 5, outcome: 'denied' })
+    expect(JSON.stringify(audits)).not.toContain('SECRET CONCLUSION')
+  })
+
+  it('rejects session tools outside the Router identity or managed scope', async () => {
+    const observations = observation(), f = fixture({ production: true, sessionWork: observations }); await f.runtime.ready
+    const foreign = f.seedExternal('ordinary-foreign')
+    expect(await f.runtime.invoke('session_read', { sessionId: observations.id }, { agent: { id: f.router().id } })).toMatchObject({ code: 'SA_ROUTER_IDENTITY_REQUIRED' })
+    expect(await f.runtime.invoke('session_read', { sessionId: observations.id }, { agent: foreign })).toMatchObject({ code: 'SA_ROUTER_IDENTITY_REQUIRED' })
+    const currentWorkspace = await f.runtime.panelPorts.workspace()
+    const excluded = await f.runtime.panelPorts.sessionWork({ action: 'set-included', epoch: currentWorkspace.epoch, sessionId: observations.id, included: false, revision: currentWorkspace.sessionWork!.revision! })
+    f.calls.history.mockClear()
+    expect(await f.runtime.invoke('session_read', { sessionId: observations.id }, { agent: f.router() })).toMatchObject({ ok: false, code: 'SA_SESSION_SCOPE_DENIED' })
+    expect(f.calls.history).not.toHaveBeenCalled()
+    expect((excluded as any).included).toBe(false)
+    const deniedObservations = observation(), denied = fixture({ production: true, sessionWork: { records: deniedObservations.records, values: deniedObservations.values, reads: [], denied: new Set([deniedObservations.id]) } }); await denied.runtime.ready
+    expect(await denied.runtime.invoke('session_read', { sessionId: deniedObservations.id }, { agent: denied.router() })).toMatchObject({ ok: false, code: 'SA_SESSION_SCOPE_DENIED' })
   })
 
   it('allows a new confirmed task from a stopped managed session without resuming it or inheriting approvals', async () => {

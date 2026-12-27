@@ -5,6 +5,10 @@ export interface RoleToolsContext {
   readonly tools: {
     register(tool: unknown): unknown
   }
+  /** Minimal DSH system prompt section contract; optional for Worker/Watchdog compatibility. */
+  readonly systemPrompt?: {
+    section(input: { name: string; order: number; text: string; interpolate?: boolean }): () => void
+  }
   readonly superagentRuntime?: { invoke(name: string, args: unknown, execution: unknown): Promise<unknown> }
   /** Late lookup avoids a Host → owned Router → Host required-service cycle. */
   get?(name: string): unknown

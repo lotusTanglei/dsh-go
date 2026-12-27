@@ -156,52 +156,49 @@ describe('Host runtime integration contracts', () => {
     expect(JSON.stringify(h.workers[0]!.steerMessages[0])).toContain('only-approval')
   })
 
-  it('starts a new Assignment only after all approvals of an ended Worker are approved', async () => {
+  it('keeps a blocked report in review even after approval release and ordinary human input', async () => {
     const h = harness(); const id = await h.ticket(); const firstAssignment = await h.start(id)
     waitTicket(h.store, id); addApproval(h.store, id, 'first-approved', 'approved'); addApproval(h.store, id, 'second-pending', 'pending')
     h.workers[0]!.result.resolve({ structured: { ...readyReport, state: 'blocked', needHuman: ['Fixture approval'] } })
     await flush()
-    expect(h.store.repos.assignment.get(firstAssignment)?.state).toBe('ended')
-    expect(h.store.repos.ticket.get(id)).toMatchObject({ state: 'waiting_human', current_assignment: null })
     await h.runtime.panelPorts.approvalDecided(id, 'first-approved', true)
-    expect(h.workers).toHaveLength(1)
     h.store.repos.approval.updateByState('second-pending', 'pending', 'approved')
+    // Exercise the legacy approval route's open transition before the runtime callback.
     h.store.repos.ticket.updateByState(id, 'waiting_human', 'open', { attention_json: null })
     await h.runtime.panelPorts.approvalDecided(id, 'second-pending', true)
-    expect(h.workers).toHaveLength(2)
-    expect(h.store.repos.ticket.get(id)).toMatchObject({ state: 'running', current_assignment: h.store.repos.assignment.all()[1]!.id })
-    expect(h.store.repos.assignment.all()[1]!.id).not.toBe(firstAssignment)
+    h.emit('ordinary-reply-not-review', 'Thanks for the report')
+    await flush(); await h.runtime.tick()
+    expect(h.runtime.diagnostics().tickets).toContainEqual({ id, state: 'waiting_human', outcome: null })
+    expect(h.workers).toHaveLength(1)
+    expect(h.runtime.diagnostics().assignments).toEqual([expect.objectContaining({ id: firstAssignment, sessionId: h.workers[0]!.id, state: 'ended' })])
   })
 
-  it.each([['invalid structured report', invalidReport], ['ready report with failed acceptance', readyFailedReport]])('allows exactly one correction for %s and gives the next Worker a correction hint', async (_label, rejectedReport) => {
+  it.each([
+    ['invalid structured report', invalidReport, 'ended', 'failed'],
+    ['ready report with failed acceptance', readyFailedReport, 'waiting_human', null],
+    ['failed final report', { ...readyFailedReport, state: 'failed' }, 'waiting_human', null],
+  ])('never starts a replacement for %s, even with retry capacity', async (_label, rejectedReport, state, outcome) => {
     const h = harness({ maxRetries: 5 }); const id = await h.ticket(); const firstAssignment = await h.start(id)
     h.workers[0]!.result.resolve({ structured: rejectedReport }); await flush()
-    expect(h.store.repos.assignment.get(firstAssignment)?.state).toBe('ended')
     expect(h.workers[0]!.disposed).toBe(true)
-    expect(h.store.repos.ticket.get(id)).toMatchObject({ state: 'open', current_assignment: null })
-    expect(h.store.repos.audit.all().filter(row => row.ticket_id === id && row.action === 'report_correction_requested')).toHaveLength(1)
-    const secondAssignment = await h.start(id)
-    expect(secondAssignment).not.toBe(firstAssignment)
-    const correctionPrompt = JSON.parse(h.workers[1]!.input.prompt[0].text) as { correction?: string; brief: typeof brief }
-    expect(correctionPrompt.correction).toMatch(/correct|retry|补报|修正/i)
-    expect(correctionPrompt.brief).toEqual(brief)
-    h.workers[1]!.result.resolve({ structured: rejectedReport }); await flush()
-    expect(h.store.repos.assignment.get(secondAssignment)?.state).toBe('ended')
-    expect(h.store.repos.ticket.get(id)).toMatchObject({ state: 'ended', outcome: 'failed', current_assignment: null })
-    const third = await h.runtime.invoke('assignment_start', { ticketId: id }, { agent: h.router() }) as { ok: boolean }
-    expect(third.ok).toBe(false)
-    expect(h.workers).toHaveLength(2)
-    expect(h.store.repos.audit.all().filter(row => row.ticket_id === id && row.action === 'report_correction_requested')).toHaveLength(1)
+    expect(h.runtime.diagnostics().tickets).toContainEqual({ id, state, outcome })
+    await h.runtime.tick()
+    expect(await h.runtime.startAssignment(id)).toMatchObject({ ok: false })
+    // Older recovery/approval state can look open; the durable executor claim still wins.
+    h.store.repos.ticket.updateByState(id, String(state), 'open', { current_assignment: null })
+    await h.runtime.tick()
+    expect(await h.runtime.startAssignment(id)).toMatchObject({ ok: false, code: 'SA_EXECUTOR_ALREADY_CLAIMED' })
+    expect(h.workers).toHaveLength(1)
+    expect(h.runtime.diagnostics().assignments).toEqual([expect.objectContaining({ id: firstAssignment, sessionId: h.workers[0]!.id, state: 'ended' })])
   })
 
-  it('does not spend a correction attempt beyond maxRetries=0', async () => {
-    const h = harness({ maxRetries: 0 }); const id = await h.ticket(); await h.start(id)
-    h.workers[0]!.result.resolve({ structured: invalidReport }); await flush()
-    expect(h.store.repos.ticket.get(id)).toMatchObject({ state: 'ended', outcome: 'failed', current_assignment: null })
-    const restarted = await h.runtime.invoke('assignment_start', { ticketId: id }, { agent: h.router() }) as { ok: boolean }
-    expect(restarted.ok).toBe(false)
+  it('admits one executor when simultaneous Router and runtime starts race', async () => {
+    const h = harness(), id = await h.ticket()
+    const [first, second] = await Promise.all([h.runtime.startAssignment(id), h.runtime.invoke('assignment_start', { ticketId: id }, { agent: h.router() }), h.runtime.tick()])
+    expect(first.code).toBe('SA_STARTED')
+    expect(second.code).not.toBe('SA_STARTED')
     expect(h.workers).toHaveLength(1)
-    expect(h.store.repos.audit.all().filter(row => row.ticket_id === id && row.action === 'report_correction_requested')).toHaveLength(0)
+    expect(h.runtime.diagnostics().assignments).toEqual([expect.objectContaining({ ticketId: id, sessionId: h.workers[0]!.id, state: 'running' })])
   })
 
   it('returns detached read-only diagnostics with ids and no private bodies, paths or raw payloads', async () => {

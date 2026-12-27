@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { readFileSync, existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
 import type { Config } from './config.js'
 import type { Store, Row } from './store/index.js'
-import { encodeJson, redact } from './store/codec.js'
+import { hostVersionValid, ownerLedger } from './panel/routes.js'
+import { decodeJson, encodeJson, redact } from './store/codec.js'
 import { createPolicy } from './domain/policy.js'
 import { revalidate, grantMandate } from './domain/mandate.js'
 import { assignmentId, ticketId, threadKey } from './domain/ids.js'
-import { validateTicketBrief, type TicketBrief } from './domain/ticket.js'
-import { SessionSource } from './sources/session.js'
+import { transition as transitionTicket, validateTicketBrief, type Ticket, type TicketBrief, type TicketReview, type TicketReviewAction } from './domain/ticket.js'
+import { createSessionHost, SessionHostError, SessionSource, type SessionProjectionCut, type SessionProjectionHost, type SessionQueryHost } from './sources/session.js'
 import { SessionWorkSource, type SessionWorkListInput } from './sources/session-work.js'
 import { SourceRegistry } from './sources/registry.js'
 import { createEngine } from './engine/index.js'
@@ -19,15 +20,21 @@ import { resolveExecutionBoundary, type BoundaryDecision } from './isolation/bou
 import { IsolatedShell } from './isolation/shell.js'
 import { COPY_RECEIPT_SCHEMA, prepareTicketCopy, sourceDigest, ticketCopyRetention, toTicketCopyRecord, type TicketCopyRecord } from './isolation/workcopy.js'
 import { executeGoBash, validateGoBashParams } from './tools/go-bash.js'
-import { inspectReport, shouldRetryReport } from './engine/report.js'
+import { generateReport, inspectReport, isAcceptableReport, isFinalReportState, validateReport, type FinalReport } from './engine/report.js'
 import type { WorkerGuardSnapshot, RoleGuardRuntime } from './tools/runtime.js'
 import { createWatchdog, type WatchdogAssignment } from './engine/watchdog.js'
 import { sampleDeviation } from './sessions/watchdog.js'
 import { createWorkspaceRuntime } from './workspace/runtime.js'
+import { foldConversation } from './workspace/conversation.js'
+import { createWorkItemService } from './workspace/work-items.js'
+import { createWorkItemViews } from './workspace/work-item-views.js'
+import { outputPathAllowed, prepareOutputs, previewOutput, registerOutputs, type OutputFence, type OutputBundle } from './workspace/local-outputs.js'
+import { queryOwnerTasks, type TaskQuery } from './workspace/task-search.js'
 import { createScopePreferences } from './workspace/scope-preferences.js'
 import { createSessionActions, type SessionActionInput, type SessionTargetBinding } from './workspace/session-actions.js'
 import { createWorkspaceImages } from './workspace/images.js'
 import { createDeliveries, type DeliveryDispatchRecord, type DeliveryImageCapability, type DeliveryImageReference, type DeliveryModelSelection, type DeliveryTargetState, type DeliveryWakeDecision } from './workspace/deliveries.js'
+import { chatModels } from './workspace/chat-model.js'
 import { createStageModels, type StageCallConfig, type StageCatalogPort, type StageModelInfo } from './workspace/stage-models.js'
 import { createStageCallHost, createStageLocateService, type StageCallHost, type StageLlmHost, type StageLocateService } from './workspace/stage-call.js'
 import { WorkspaceError } from './workspace/commands.js'
@@ -37,12 +44,24 @@ import type { Spawner } from './sessions/worker.js'
 import { approvalImpact } from './engine/approval-impact.js'
 
 /** Narrow Host adapter; DSH's live APIs remain at this boundary. */
+// Read only the running installation's public package manifest. Never scan a profile or credentials.
+export function dshHostVersion(root = process.env.DSH_INSTALL_DIR): string | null {
+  try {
+    if (!root || !isAbsolute(root)) return null
+    const file = join(root, 'package.json'), stat = lstatSync(file)
+    if (!stat.isFile() || stat.size > 262144) return null
+    const pkg = JSON.parse(readFileSync(file, 'utf8')) as { name?: unknown; version?: unknown }
+    return pkg?.name === '@deepseek-ai/dsh' && typeof pkg.version === 'string' && hostVersionValid(pkg.version) ? pkg.version : null
+  } catch { return null }
+}
+function capability(probe: () => boolean): boolean { try { return probe() === true } catch { return false } }
+
 export interface RuntimeContext {
   readonly agents: { get(id: string): any; create(input: any): Promise<any>; resume?(input: any): Promise<any> }
   readonly agentPresets: { mount(ctx: any, id: string): Promise<unknown>; composedPreset(ctx: any): string | undefined }
   readonly subagents: { startActivation(input: any): Promise<any>; interrupt?(id: string, cause: any): unknown }
-  readonly sessionQuery: { readSession(id: string): Promise<any>; listSessions?(signal?: AbortSignal): Promise<readonly any[]>; inspectSession?<T>(id: string, read: (session: any) => T, signal?: AbortSignal): Promise<T> }
-  readonly sessionProjections?: { snapshot(session: any, keys: readonly string[]): { asOfSeq: number; values: Record<string, unknown> } }
+  readonly sessionQuery: SessionQueryHost
+  readonly sessionProjections?: SessionProjectionHost
   readonly remoteAccess?: { allows(resource: { kind: 'session' | 'workspace'; id: string }): boolean }
   readonly workspaceRegistry?: { list(): readonly { id: string; title: string; sessionIds: readonly string[] }[] }
   readonly get?: (name: string) => any
@@ -56,7 +75,7 @@ export interface RuntimeContext {
    */
   readonly userQuestions?: { answer(agent: any, callId: string, answer: { answers: readonly { id: string; selected: readonly string[]; custom?: string }[] }): boolean }
   readonly agentDefaultModel?: { currentSelection(): any }
-  readonly llm?: { resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<any>; listProviders?(): readonly { id: string; name: string }[]; listModels?(provider: string): Promise<readonly { provider: string; id: string; name: string }[]>; prepareCall?(config: StageCallConfig, signal: AbortSignal | undefined, configure: (controls: Omit<StageCallConfig, 'provider' | 'model'>, info: StageModelInfo) => Omit<StageCallConfig, 'provider' | 'model'>): Promise<{ readonly config: StageCallConfig; stream(options: Readonly<Record<string, unknown>>): AsyncIterable<unknown> }>; stream?(options: Readonly<Record<string, unknown>>): AsyncIterable<unknown> }
+  readonly llm?: { resolveCallConfig?(input: { provider: string; model: string }): Promise<any>; resolveModelInfo(provider: string, model: string, signal?: AbortSignal): Promise<any>; listProviders?(): readonly { id: string; name: string }[]; listModels?(provider: string): Promise<readonly { provider: string; id: string; name: string }[]>; prepareCall?(config: StageCallConfig, signal: AbortSignal | undefined, configure: (controls: Omit<StageCallConfig, 'provider' | 'model'>, info: StageModelInfo) => Omit<StageCallConfig, 'provider' | 'model'>): Promise<{ readonly config: StageCallConfig; stream(options: Readonly<Record<string, unknown>>): AsyncIterable<unknown> }>; stream?(options: Readonly<Record<string, unknown>>): AsyncIterable<unknown> }
   readonly effect: (factory: () => (() => void | Promise<void>)) => unknown
   readonly on: (event: string, callback: (...args: any[]) => any) => (() => void)
 }
@@ -65,23 +84,25 @@ const message = (text: string) => ({ id: randomUUID(), role: 'user', content: [{
 /** Durable target evidence: the exact message id must be committed to the target session log.
  * A Host inbox splice is a committed event; an accepted dispatch is never inferred from a call return.
  */
-function deliverySeen(snapshot: any, messageId: string): boolean {
-  return Boolean(Array.isArray(snapshot?.events) && snapshot.events.some((event: any) =>
+function deliverySeen(snapshot: any, sessionId: string, messageId: string): boolean {
+  return Boolean(snapshot?.session?.id === sessionId && Array.isArray(snapshot?.events) && snapshot.events.some((event: any) =>
     event?.type === 'user/message' && event.data?.id === messageId
     || event?.type === 'agent/inbox/spliced' && Array.isArray(event.data?.inserted) && event.data.inserted.some((item: any) => item?.id === messageId)))
 }
 /** Real interruption evidence from the target's committed log: an aborted/interrupted turn that
  * ended at or after the stop fence. Another actor's older abort never lends evidence to this stop.
  */
+function stopSnapshot(snapshot: any, targetId: string): boolean {
+  return snapshot?.session?.id === targetId && Array.isArray(snapshot.events)
+}
+
 function stopAbortEvidence(snapshot: any, since: number): 'turn-aborted' | undefined {
-  if (!Array.isArray(snapshot?.events)) return undefined
-  for (const event of snapshot.events) {
-    if (event?.type !== 'turn/end' || event.data?.reason?.kind !== 'aborted' && event.data?.reason?.kind !== 'interrupted') continue
-    // An undated or older abort is never evidence for this stop fence.
-    if (typeof event.time !== 'number' || !Number.isFinite(event.time) || event.time < since) continue
-    return 'turn-aborted'
-  }
-  return undefined
+  // Only the most recent turn can prove this stop. An earlier aborted turn may
+  // precede a later active or normally completed turn in the same snapshot.
+  const end = snapshot.events.findLastIndex((event: any) => event?.type === 'turn/end' || event?.type === 'turn/start')
+  const event = snapshot.events[end]
+  if (event?.type !== 'turn/end' || (event.data?.reason?.kind !== 'aborted' && event.data?.reason?.kind !== 'interrupted')) return undefined
+  return typeof event.time === 'number' && Number.isFinite(event.time) && event.time >= since ? 'turn-aborted' : undefined
 }
 /** An open turn (start without a later end) means the stop cannot be claimed as effective yet. */
 function hasOpenTurn(snapshot: any): boolean {
@@ -111,8 +132,53 @@ function errorCodeOf(error: unknown, fallback = 'SA_EXECUTION_FAILED'): string {
   return typeof code === 'string' && /^SA_/.test(code) ? code : fallback
 }
 
+const SESSION_READ_MAX_MESSAGES = 10
+const SESSION_READ_DEFAULT_MESSAGES = 5
+const SESSION_READ_MAX_CHARS = 2_000
+
+function safeSessionProject(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { kind: 'unknown', key: 'unknown' }
+  const row = value as Record<string, unknown>
+  const kind = row.kind === 'project' || row.kind === 'unassigned' || row.kind === 'unknown' ? row.kind : 'unknown'
+  const key = typeof row.key === 'string' && row.key.length <= 256 ? row.key : kind
+  return { kind, key, ...(kind === 'project' && typeof row.name === 'string' ? { name: redact(row.name.slice(0, 240)) } : {}) }
+}
+
+function safeSessionWorkItem(value: any): Record<string, unknown> {
+  const result: Record<string, unknown> = {
+    sessionId: typeof value?.sessionId === 'string' ? value.sessionId : '',
+    title: typeof value?.title === 'string' ? redact(value.title.slice(0, 240)) : '',
+    project: safeSessionProject(value?.project),
+    runtime: typeof value?.runtime === 'string' ? value.runtime : 'unknown',
+    observedAt: Number.isFinite(value?.observedAt) ? value.observedAt : 0,
+    evidence: typeof value?.evidence === 'string' ? value.evidence : 'unavailable',
+  }
+  for (const key of ['objective', 'goalPhase', 'progress', 'nextAction', 'blocker', 'decision']) {
+    if (typeof value?.[key] === 'string') result[key] = redact(value[key].slice(0, 600))
+  }
+  if (Array.isArray(value?.done)) result.done = value.done.slice(0, 3).filter((item: unknown) => typeof item === 'string').map((item: string) => redact(item.slice(0, 600)))
+  if (value?.result && typeof value.result === 'object' && ['goal-complete', 'unverified'].includes(String(value.result.state))) {
+    result.result = { state: value.result.state, acceptanceVerified: false, ...(typeof value.result.summary === 'string' ? { summary: redact(value.result.summary.slice(0, 600)) } : {}) }
+  }
+  if (typeof value?.factRevision === 'string' && /^[a-f0-9]{64}$/.test(value.factRevision)) result.factRevision = value.factRevision
+  return result
+}
+
+function safeSessionCandidate(value: any): Record<string, unknown> {
+  return { sessionId: value?.sessionId, title: typeof value?.title === 'string' ? redact(value.title.slice(0, 240)) : '', project: safeSessionProject(value?.project), ...(typeof value?.matchField === 'string' ? { matchField: value.matchField } : {}), ...(typeof value?.matchText === 'string' ? { matchText: redact(value.matchText.slice(0, 600)) } : {}), ...(typeof value?.factRevision === 'string' ? { factRevision: value.factRevision } : {}), ...(typeof value?.observedAt === 'number' ? { observedAt: value.observedAt } : {}), ...(typeof value?.evidence === 'string' ? { evidence: value.evidence } : {}) }
+}
+
+const sessionProjectKeyForTool = (value: any): string | undefined => value?.kind === 'project' && typeof value.key === 'string' ? `project:${value.key}` : value?.kind === 'unassigned' || value?.kind === 'unknown' ? value.kind : undefined
+
+const validSessionIdForTool = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:@/-]{0,199}$/.test(value) && !value.includes('://')
+const validProjectKeyForTool = (value: unknown): value is string => value === 'unassigned' || value === 'unknown' || typeof value === 'string' && /^project:[a-zA-Z0-9][a-zA-Z0-9_.:@/-]{0,199}$/.test(value)
+
 /** Synthetic tests may inject a fake Spawner; production never obtains an execution bypass from Config or HTTP. */
 export interface RuntimeTestAdapter { readonly spawner: Spawner; readonly legacyInput?: boolean }
+type TicketReviewInput = { readonly epoch: string; readonly ticketId: string } & (
+  | { readonly action: 'status' }
+  | { readonly action: TicketReviewAction; readonly assignmentId: string; readonly reportRevision: string; readonly reason?: string }
+)
 export function createRuntime(ctx: RuntimeContext, store: Store, config: Config, roleGuard?: RoleGuardRuntime, testAdapter?: RuntimeTestAdapter) {
   let policy = createPolicy({ acceptedSources: config.sources.map(row => row.id as any), acceptMode: config.acceptMode, confirm: config.confirm, bots: config.bots, paused: config.paused, evalTimeoutMs: config.evalTimeoutMs, budgets: { maxWorkers: config.maxWorkers, maxStepsPerTicket: config.maxStepsPerTicket, maxTokensPerTicket: config.maxTokensPerTicket, maxDurationMsPerTicket: config.maxDurationMsPerTicket, maxRetries: config.maxRetries, queueLimit: config.queueLimit, watchdog: { intervalMs: config.watchdogIntervalMs, stallMs: config.stallMs, repeatCallThreshold: config.repeatCallThreshold } } })
   const sources = new SourceRegistry()
@@ -122,8 +188,31 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
   const wokeHandles: any[] = []
   const tasks = new Set<Promise<unknown>>()
   const controller = new AbortController()
+  const sessionHost = createSessionHost(() => ctx.sessionQuery, () => ctx.get ? ctx.get('sessionProjections') : ctx.sessionProjections)
+  const remoteAccess = (): RuntimeContext['remoteAccess'] => ctx.get ? ctx.get('remoteAccess') : ctx.remoteAccess
+  const hostVersion = dshHostVersion()
+  const sessionInterfaces = () => capability(() => typeof ctx.sessionQuery.listSessions === 'function' && sessionHost.canProject())
+  const healthHost = () => ({
+    version: hostVersion, source: hostVersion ? 'runtime' : 'unavailable', reason: hostVersion ? 'runtime_metadata' : 'version_unavailable',
+    // This is a local interface inventory, not a real Host acceptance receipt or permission grant.
+    compatibility: 'unverified', capabilities: {
+      sessionRead: sessionInterfaces(),
+      sessionControl: capability(() => sessionInterfaces() && typeof ctx.sessionQuery.readSession === 'function' && typeof remoteAccess()?.allows === 'function' && typeof ctx.agents.get === 'function'),
+      agent: capability(() => typeof ctx.agents.create === 'function' && typeof ctx.agentPresets.mount === 'function' && typeof ctx.agentPresets.composedPreset === 'function'),
+      // Answering a timed user question is not a general Host tool approval adapter.
+      approval: false,
+    },
+  })
+  const canAccessSession = (id: string) => remoteAccess()?.allows?.({ kind: 'session', id }) === true
+  const sessionHostFailure = (error: unknown): never => {
+    if (error instanceof SessionHostError) throw new WorkspaceError(error.code, 503)
+    throw error
+  }
   let mainId: string | undefined
   let workspace: ReturnType<typeof createWorkspaceRuntime> | undefined
+  // WorkItems use the runtime Store so drafts, confirmations, executions and evidence survive restart.
+  const workItems = createWorkItemService(store)
+  const workItemViews = createWorkItemViews(store, workItems)
   let sessionWork: SessionWorkSource | undefined
   let sessionActions: ReturnType<typeof createSessionActions> | undefined
   let images: ReturnType<typeof createWorkspaceImages> | undefined
@@ -202,6 +291,49 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
   const idOf = (row: Row) => String(row.id)
   const approvalsReady = (id: string) => store.repos.approval.all().filter(row => String(row.ticket_id) === id).every(row => row.state === 'approved')
   const hasSubscription = (ticket: Row) => Boolean(store.db.prepare('SELECT 1 FROM thread_subscription WHERE thread_key = ? AND ticket_id = ?').get(String(ticket.thread_key), idOf(ticket)))
+  const outputKey = (assignmentId: string) => `go-output:v1:${assignmentId}`
+  function authorizedCopy(id: string): string | undefined {
+    if (disposed || !boundary.allowed || config.paused || engine.paused()) return
+    const ticket = store.repos.ticket.get(id), receipt = readCopyReceipt(id)
+    if (!ticket || !mandateValid(ticket) || !hasSubscription(ticket) || !approvalsReady(id)) return
+    if (!receipt || receipt.schemaVersion !== COPY_RECEIPT_SCHEMA || receipt.ticketId !== id) return
+    if (receipt.sourceDigest !== sourceDigest((ticket.brief_json as TicketBrief).scope.repo)) return
+    // Only admission claims may grant a WorkItem preview; workdir is not the Ticket ID.
+    if (!id.startsWith('ticket:admission:')) return
+    const planId = id.slice('ticket:admission:'.length)
+    if (!planId || /[\\/]/.test(planId) || !outputPathAllowed(ticket.brief_json as TicketBrief)) return
+    const expected = join(config.workRoot, `admission-${planId}`)
+    if (!samePath(String(ticket.workdir), expected) || !lstatSync(expected).isDirectory() || lstatSync(expected).isSymbolicLink()) return
+    return realpathSync(expected)
+  }
+  function ownerOutput(input: { epoch: string; id: string; ref: string }) {
+    const view = workItemViews.detail(input.id, input.epoch)
+    const report = view?.report?.source
+    if (!report || !view?.artifacts.some(row => row.kind === 'managed-output' && row.id === input.ref)) return
+    try {
+      const dir = authorizedCopy(report.ticketId)
+      const saved = store.repos.kv.get(outputKey(report.assignmentId))?.v as OutputBundle | undefined
+      if (!dir || saved?.revision !== report.revision || saved.fence.assignment !== report.assignmentId) return
+      const record = saved.entries.find(row => row.ref === input.ref)
+      return record && previewOutput(dir, saved.fence, record)
+    } catch { return undefined }
+  }
+  // Audit is the durable review fence; the existing question/approval paths own attention_json.
+  const readReview = (id: string): TicketReview | undefined => {
+    const row = store.db.prepare("SELECT detail FROM audit WHERE ticket_id = ? AND action IN ('ticket.review_requested', 'ticket.review_decided') ORDER BY id DESC LIMIT 1").get(id)
+    return typeof row?.detail === 'string' ? decodeJson<TicketReview>(row.detail) : undefined
+  }
+  const ticketSnapshot = (row: Row, review?: TicketReview): Ticket => ({
+    id: ticketId(idOf(row)), threadKey: threadKey(String(row.thread_key)), decisionId: row.decision_id as Ticket['decisionId'],
+    mandate: row.mandate_json as Ticket['mandate'], brief: row.brief_json as TicketBrief, title: String(row.title),
+    state: row.state as Ticket['state'], workdir: String(row.workdir), createdAt: Number(row.created_at), updatedAt: Number(row.updated_at),
+    assignments: [], currentAssignment: typeof row.current_assignment === 'string' ? assignmentId(row.current_assignment) : undefined,
+    stoppedByHuman: Boolean(row.stopped_by_human), review,
+  })
+  function reportRevision(assignment: Row): string {
+    // Hash the persisted, redacted evidence, not a model-supplied revision or timestamp alone.
+    return createHash('sha256').update(JSON.stringify([assignment.ticket_id, assignment.id, assignment.session_id, assignment.ended_at, assignment.ended_reason, assignment.report_json])).digest('hex')
+  }
   const safeDetail = (value: unknown, depth = 0): unknown => {
     if (depth > 4) return '[REDACTED]'
     if (Array.isArray(value)) return value.slice(0, 50).map(item => safeDetail(item, depth + 1))
@@ -215,21 +347,60 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     }
     return typeof value === 'string' ? String(redact(value)).slice(0, 500) : value
   }
-  function enqueueReport(id: string, assignmentId: string, report: any) {
+  function enqueueReport(id: string, assignmentId: string, report: FinalReport) {
     const ticket = ticketFor(id)
-    const body = [String(ticket.title), `Result: ${String(ticket.outcome ?? report.state)}`,
+    const body = [String(ticket.title), `Executor report: ${report.state} — Awaiting owner review`,
       ...report.done.map((value: string) => `• ${value}`),
-      ...report.acceptance.map((value: any) => `${value.id}: ${value.result} — ${value.evidence}`),
+      ...report.todo.map((value: string) => `Remaining: ${value}`),
+      ...report.acceptance.map(value => `${value.id}: ${value.result} — ${value.evidence}`),
       ...report.changedPaths.map((value: string) => `Changed: ${value}`),
       ...report.risks.map((value: string) => `Risk: ${value}`),
       ...report.needHuman.map((value: string) => `Needs your input: ${value}`)].join('\n')
     return engine.enqueue({ channel: 'session', threadKey: threadKey(`session:${mainId}`), ticketId: ticketId(id), kind: 'notice', body: String(redact(body)), idempotencyKey: `superagent-result:v1:${assignmentId}` })
   }
-  async function deliverReport(id: string, assignmentId: string, report: unknown) {
+  async function deliverReport(id: string, assignmentId: string, report: FinalReport) {
     enqueueReport(id, assignmentId, report)
     await engine.drainOutbox()
     const row = store.db.prepare('SELECT state FROM outbound WHERE idempotency_key = ?').get(`superagent-result:v1:${assignmentId}`)
     if (row?.state === 'sent' && !store.repos.audit.all().some(row => row.action === 'report_delivery_completed' && (row.detail as any)?.assignmentId === assignmentId)) audit('report_delivery_completed', { assignmentId }, id)
+  }
+  function reviewedReport(id: string, review: TicketReview): FinalReport | undefined {
+    const assignment = store.repos.assignment.get(review.assignmentId)
+    if (assignment?.ticket_id !== id || assignment.state !== 'ended' || !isFinalReportState(assignment.ended_reason) || reportRevision(assignment) !== review.reportRevision) return undefined
+    const report = assignment.report_json
+    return validateReport(report, ticketFor(id).brief_json as TicketBrief) && isFinalReportState(report.state) && report.state === assignment.ended_reason ? { ...report, state: report.state } : undefined
+  }
+  function ticketReview(input: TicketReviewInput) {
+    const { ticketId: id, action } = input
+    if (typeof id !== 'string' || !id.trim() || !['status', 'accept', 'return', 'supplement'].includes(action)) throw new WorkspaceError('invalid_input', 400)
+    const read = () => {
+      const ticket = store.repos.ticket.get(id)
+      if (!ticket || !hasSubscription(ticket)) throw new WorkspaceError('ticket_review_not_found', 404)
+      const review = readReview(id)
+      if (!review) return { ticket, review, report: undefined, canAccept: false }
+      const report = reviewedReport(id, review)
+      const canAccept = ticket.state === 'waiting_human' && !ticket.current_assignment && !ticket.stopped_by_human && review.state === 'pending'
+        && !!report && isAcceptableReport(report) && approvalsReady(id)
+      return { ticket, review, report, canAccept }
+    }
+    const view = ({ ticket, review, report, canAccept }: ReturnType<typeof read>) => ({
+      ticketId: id, ticketState: ticket.state, outcome: ticket.outcome, review: review ?? null, report: report ?? null, canAccept,
+    })
+    if (action === 'status') return view(read())
+    if (typeof input.assignmentId !== 'string' || typeof input.reportRevision !== 'string' || !/^[a-f0-9]{64}$/.test(input.reportRevision)
+      || (input.reason !== undefined && (typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 2000))) throw new WorkspaceError('invalid_input', 400)
+    return store.transaction(() => {
+      const { ticket, review, report, canAccept } = read()
+      if (ticket.state !== 'waiting_human' || ticket.current_assignment || ticket.stopped_by_human || review?.state !== 'pending'
+        || review.assignmentId !== input.assignmentId || review.reportRevision !== input.reportRevision || !report) throw new WorkspaceError('ticket_review_stale', 409)
+      if (action === 'accept' && !canAccept) throw new WorkspaceError('ticket_report_not_acceptable', 409)
+      const at = Date.now()
+      const next = transitionTicket(ticketSnapshot(ticket, review), { type: 'report_reviewed', action, trust: 'human', assignmentId: review.assignmentId, reportRevision: review.reportRevision, at, reason: input.reason?.trim() })
+      if (!store.repos.ticket.updateByState(id, 'waiting_human', next.state, { updated_at: at, attention_json: next.attention ?? null,
+        ...(next.ended ? { ended_at: next.ended.at, ended_by: next.ended.by, outcome: next.ended.outcome } : {}) })) throw new WorkspaceError('ticket_review_stale', 409)
+      store.repos.audit.insert({ at, actor: 'panel-owner', action: 'ticket.review_decided', ticket_id: id, thread_key: ticket.thread_key, detail: next.review })
+      return view(read())
+    })
   }
   async function stopTicket(id: string, reason: string, by: 'human' | 'watchdog' = 'human') {
     const ticket = ticketFor(id)
@@ -253,36 +424,43 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     return true
   }
   /** Await one Worker handle's structured report and settle Ticket/Assignment state. */
-  async function awaitWorkerResult(id: string, assignment: { readonly id: string; readonly ticketId: string; readonly sessionId: string }, worker: WorkerHandle, attempts: number): Promise<void> {
+  async function awaitWorkerResult(id: string, assignment: { readonly id: string; readonly ticketId: string; readonly sessionId: string }, worker: WorkerHandle): Promise<void> {
     try {
       const result = await worker.result
-      const current = ticketFor(id)
-      const ticket = current
-      if (current.current_assignment !== assignment.id || current.state === 'ended' || store.repos.assignment.get(assignment.id)?.state !== 'running') return
-      if (disposed) return
+      const ticket = ticketFor(id), claim = store.repos.assignment.get(assignment.id)
+      if (disposed || ticket.current_assignment !== assignment.id || !['running', 'waiting_human'].includes(String(ticket.state))
+        || claim?.state !== 'running' || claim.ticket_id !== id || claim.session_id !== assignment.sessionId || worker.sessionId !== assignment.sessionId) return
       const checked = inspectReport(result.structured, ticket.brief_json as TicketBrief)
-      const correctionCount = store.repos.audit.all().filter(row => row.ticket_id === id && row.action === 'report_correction_requested').length
-      if (current.state === 'running' && attempts < config.maxRetries && shouldRetryReport(result.structured, ticket.brief_json as TicketBrief, correctionCount)) {
+      const submitted = result.structured as FinalReport | undefined
+      if (!checked.valid || !submitted || !isFinalReportState(submitted.state)) {
+        const at = Date.now()
         store.transaction(() => {
-          store.repos.assignment.updateByState(assignment.id, 'running', 'ended', { ended_at: Date.now(), ended_reason: 'report-correction', report_json: result.structured ?? null })
-          store.repos.ticket.updateByState(id, 'running', 'open', { current_assignment: null, updated_at: Date.now() })
-          audit('report_correction_requested', { assignmentId: assignment.id, errors: checked.valid ? ['ready report contains failed acceptance criteria'] : checked.errors }, id)
+          audit('report_rejected', { assignmentId: assignment.id, errors: checked.valid ? ['a progress report is not a final result'] : checked.errors }, id)
+          store.repos.assignment.updateByState(assignment.id, 'running', 'ended', { ended_at: at, ended_reason: 'invalid-report' })
+          store.repos.ticket.updateByState(id, String(ticket.state), 'ended', { ended_at: at, ended_by: 'executor', outcome: 'failed', attention_json: null, current_assignment: null, updated_at: at })
         })
         return
       }
-      if (!checked.valid || (result.structured as any)?.state === 'progress') {
-        store.transaction(() => {
-          audit('report_rejected', { assignmentId: assignment.id, errors: checked.errors }, id)
-          store.repos.assignment.updateByState(assignment.id, 'running', 'ended', { ended_at: Date.now(), ended_reason: 'invalid-report' })
-          store.repos.ticket.updateByState(id, String(current.state), current.state === 'waiting_human' ? 'waiting_human' : 'ended', { ...(current.state === 'waiting_human' ? {} : { ended_at: Date.now(), ended_by: 'executor', outcome: 'failed' }), current_assignment: null, updated_at: Date.now() })
-        })
-        return
-      }
-      const report = result.structured as any
+      const report = { ...generateReport(submitted, ticket.brief_json as TicketBrief), state: submitted.state } satisfies FinalReport
+      const at = Date.now()
       store.transaction(() => {
-        store.repos.assignment.updateByState(assignment.id, 'running', 'ended', { ended_at: Date.now(), ended_reason: report.state, report_json: report })
-        const waiting = current.state === 'waiting_human' || report.needHuman.length > 0 || report.state === 'blocked'
-        store.repos.ticket.updateByState(id, String(current.state), waiting ? 'waiting_human' : 'ended', { current_assignment: null, updated_at: Date.now(), ...(waiting ? { attention_json: { question: report.needHuman.join('\n'), at: Date.now() } } : { ended_at: Date.now(), ended_by: 'executor', outcome: report.state === 'ready' && report.acceptance.every((row: any) => row.result === 'passed') ? 'completed' : 'failed' }) })
+        if (!store.repos.assignment.updateByState(assignment.id, 'running', 'ended', { ended_at: at, ended_reason: report.state, report_json: report })) throw new Error('assignment report conflict')
+        const revision = reportRevision(store.repos.assignment.get(assignment.id)!)
+        const next = transitionTicket(ticketSnapshot(ticket, readReview(id)), { type: 'report_submitted', assignmentId: assignmentId(assignment.id), reportRevision: revision, at })
+        if (!store.repos.ticket.updateByState(id, String(ticket.state), next.state, { current_assignment: null, attention_json: next.attention, updated_at: at })) throw new Error('ticket report conflict')
+        audit('ticket.review_requested', next.review, id)
+        // Optional proof must never alter report settlement or authorize execution.
+        const reservation = store.repos.kv.get(outputKey(assignment.id))?.v as { fence?: OutputFence } | undefined
+        if (reservation?.fence?.assignment === assignment.id) {
+          try {
+            const dir = authorizedCopy(id)
+            if (dir) {
+              const entries = registerOutputs(dir, reservation.fence, report.changedPaths)
+              store.db.prepare('UPDATE kv SET v = ? WHERE k = ?').run(encodeJson({ fence: reservation.fence, revision, entries }, false), outputKey(assignment.id))
+              audit('ticket.outputs_registered', { assignmentId: assignment.id, count: entries.length }, id)
+            }
+          } catch { audit('ticket.outputs_unavailable', { assignmentId: assignment.id }, id) }
+        }
       })
       await deliverReport(id, assignment.id, report)
     } catch {
@@ -312,6 +490,8 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
   function assignmentBlock(ticket: Row, id: string) {
     if (disposed || config.paused || engine.paused()) return { ok: false, code: 'SA_PAUSED' }
     if (ticket.state !== 'open') return { ok: false, code: 'SA_TICKET_NOT_OPEN' }
+    // A claim survives an ended, failed, or orphaned Worker. An open Ticket is not permission to mint another Agent.
+    if (ticket.current_assignment || store.db.prepare('SELECT 1 FROM assignment WHERE ticket_id = ? LIMIT 1').get(id)) return { ok: false, code: 'SA_EXECUTOR_ALREADY_CLAIMED' }
     if (!mandateValid(ticket) || !hasSubscription(ticket) || !approvalsReady(id)) return { ok: false, code: 'SA_TICKET_NOT_ELIGIBLE' }
     if (store.repos.assignment.all().filter(row => row.state === 'running').length >= config.maxWorkers) {
       if (!store.repos.audit.all().some(row => row.action === 'assignment_queued' && row.ticket_id === id)) audit('assignment_queued', { reason: 'capacity' }, id)
@@ -324,12 +504,6 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     const ticket = ticketFor(id)
     const blocked = assignmentBlock(ticket, id)
     if (blocked) return blocked
-    const attempts = store.repos.assignment.all().filter(row => row.ticket_id === id).length
-    if (attempts > config.maxRetries) {
-      store.repos.ticket.updateByState(id, 'open', 'ended', { ended_at: Date.now(), ended_by: 'executor', outcome: 'failed', updated_at: Date.now() })
-      audit('retry_budget_exhausted', { attempts }, id)
-      return { ok: false, code: 'SA_RETRY_BUDGET_EXHAUSTED' }
-    }
     // L2: the per-Ticket working copy exists before the Assignment is visible. Any
     // preparation failure leaves the Ticket open (nothing was started).
     let ticketDir = String(ticket.workdir)
@@ -340,18 +514,26 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         audit('worker_copy_failed', { code: reason }, id)
         return { ok: false, code: 'SA_WORKDIR_PREPARE_FAILED', reason }
       }
-      // Copy preparation yields: capacity, stop, pause and mandate can all change meanwhile.
-      const changed = assignmentBlock(ticketFor(id), id)
-      if (changed) return changed
     }
-    const assignment = { id: assignmentId(randomUUID()), ticketId: ticketId(id), sessionId: randomUUID() }
-    store.transaction(() => {
-      store.repos.assignment.insert({ id: assignment.id, ticket_id: id, session_id: assignment.sessionId, state: 'running', created_at: Date.now(), started_at: Date.now(), last_progress_at: Date.now(), steps: 0, tokens: 0, retries: attempts, repeated_calls: 0 })
-      if (!store.repos.ticket.updateByState(id, 'open', 'running', { current_assignment: assignment.id, updated_at: Date.now() })) throw new Error('ticket start conflict')
+    const claim = store.transaction(() => {
+      // Copy preparation yields. Recheck the durable claim and eligibility in the same transaction as insert.
+      const current = ticketFor(id), changed = assignmentBlock(current, id)
+      if (changed) return { blocked: changed }
+      const assignment = { id: assignmentId(randomUUID()), ticketId: ticketId(id), sessionId: randomUUID() }
+      const at = Date.now(), next = transitionTicket(ticketSnapshot(current), { type: 'assignment_start', assignmentId: assignment.id, at, hasCapacity: true })
+      store.repos.assignment.insert({ id: assignment.id, ticket_id: id, session_id: assignment.sessionId, state: 'running', created_at: at, started_at: at, last_progress_at: at, steps: 0, tokens: 0, retries: 0, repeated_calls: 0 })
+      if (!store.repos.ticket.updateByState(id, 'open', next.state, { current_assignment: next.currentAssignment, updated_at: at })) throw new Error('ticket start conflict')
+      return { assignment }
     })
+    if (claim.blocked) return claim.blocked
+    const { assignment } = claim
     let createdWorker: WorkerHandle | undefined
     try {
-      const correction = store.repos.audit.all().filter(row => row.ticket_id === id && row.action === 'report_correction_requested').at(-1)?.detail as { errors?: string[] } | undefined
+      // The reserved directory is optional and must never widen the confirmed write scope.
+      if (production && id.startsWith('ticket:admission:') && outputPathAllowed(ticket.brief_json as TicketBrief)) {
+        const fence = prepareOutputs(ticketDir, assignment.id)
+        if (fence) store.repos.kv.insertOrIgnore({ k: outputKey(assignment.id), v: { fence } })
+      }
       // A cold Router may have a pending selection but no request/header yet.
       const parent = ctx.agents.get(mainId!)
       const selection = parent?.model?.current?.()
@@ -361,7 +543,6 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         assignment, brief: ticket.brief_json as TicketBrief, workdir: ticketDir, preset: 'dsh-superagent-worker',
         ...(production ? {} : { parent }),
         signal: controller.signal,
-        ...(correction ? { correction: `One correction attempt: submit a complete structured report for every acceptance criterion. Fix: ${(correction.errors ?? []).join('; ')}` } : {}),
       }
       const assertCurrent = (beforePrompt = false) => {
         const current = ticketFor(id)
@@ -374,7 +555,8 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         ? await startAgentWorker({ ...workerInput, boundaryAllowed: boundary.allowed, assertCurrent: () => assertCurrent(true) }, agentHost)
         : await startWorker(workerInput, spawner)
       createdWorker = worker
-      if (production) assertCurrent()
+      assertCurrent()
+      if (worker.sessionId !== assignment.sessionId) throw Object.assign(new Error('Worker Session does not match its claim'), { code: 'SA_WORKER_BOUNDARY_UNBOUND' })
       workers.set(assignment.id, worker)
       if (production) {
         const agentWorker = worker as AgentWorkerHandle
@@ -382,7 +564,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         audit('worker_started', { assignmentId: assignment.id, mode: 'l1-agent', preset: 'dsh-superagent-worker', boundary: 'verified-dir' }, id)
       }
       await deliverPending(id)
-      track(awaitWorkerResult(id, assignment, worker, attempts))
+      track(awaitWorkerResult(id, assignment, worker))
       return { ok: true, code: 'SA_STARTED', assignmentId: assignment.id }
     } catch (error) {
       workers.delete(assignment.id)
@@ -390,13 +572,9 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       // A Worker created before a later start-step failure must not stay live untracked.
       try { await createdWorker?.dispose() } catch { /* rollback failure keeps the primary reason */ }
       store.transaction(() => {
-        store.repos.assignment.updateByState(assignment.id, 'running', 'ended', { ended_at: Date.now(), ended_reason: production ? 'start-failed' : 'spawn-failed' })
-        if (production) {
-          // A failed L1 start must not consume the Ticket: restore open for a safe retry.
-          store.repos.ticket.updateByState(id, 'running', 'open', { current_assignment: null, updated_at: Date.now() })
-        } else {
-          store.repos.ticket.updateByState(id, 'running', 'ended', { ended_at: Date.now(), ended_by: 'executor', outcome: 'failed', current_assignment: null, updated_at: Date.now() })
-        }
+        const at = Date.now(), current = ticketFor(id)
+        const ended = store.repos.assignment.updateByState(assignment.id, 'running', 'ended', { ended_at: at, ended_reason: production ? 'start-failed' : 'spawn-failed' })
+        if (ended && current.current_assignment === assignment.id) store.repos.ticket.updateByState(id, String(current.state), 'ended', { ended_at: at, ended_by: 'executor', outcome: 'failed', current_assignment: null, updated_at: at })
       })
       if (production) audit('worker_start_failed', { code: errorCodeOf(error) }, id)
       throw error
@@ -436,7 +614,17 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     const ticket = ticketFor(id)
     if (!mandateValid(ticket) || !hasSubscription(ticket) || !approvalsReady(id) || ticket.state === 'ended') return
     const approvals = store.repos.approval.all().filter(row => row.ticket_id === id)
-    if (!approvals.length || !approvals.some(row => row.id === approvalId && row.state === 'approved')) return
+    if (!approvals.some(row => row.id === approvalId && row.state === 'approved')) return
+    const review = readReview(id)
+    if (review) {
+      // A legacy approval route may have reopened a waiting Ticket before calling this port.
+      if (ticket.state === 'open' && !ticket.current_assignment && review.state !== 'accepted') {
+        const question = review.state === 'pending' ? 'Awaiting owner review of the executor report.' : 'Further execution requires a new confirmation.'
+        store.repos.ticket.updateByState(id, 'open', 'waiting_human', { attention_json: { id: review.reportRevision, at: review.at, question }, updated_at: Date.now() })
+      }
+      audit('approval_delivery_completed', { approvalId }, id)
+      return
+    }
     const assignment = ticket.current_assignment ? store.repos.assignment.get(ticket.current_assignment) : undefined
     const active = assignment?.state === 'running' && ctx.agents.get(String(assignment.session_id))
     if (ticket.state === 'waiting_human') store.repos.ticket.updateByState(id, 'waiting_human', active ? 'running' : 'open', { attention_json: null, current_assignment: active ? assignment!.id : null, updated_at: Date.now() })
@@ -473,7 +661,11 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         await startAssignment(String(ticket.id))
       }
       for (const ticket of store.repos.ticket.all().filter(row => row.state === 'running')) await deliverPending(String(ticket.id))
-      for (const assignment of store.repos.assignment.all().filter(row => row.state === 'ended' && ['ready', 'blocked', 'failed'].includes(String(row.ended_reason)) && row.report_json && !store.repos.audit.all().some(audit => audit.action === 'report_delivery_completed' && (audit.detail as any)?.assignmentId === row.id))) await deliverReport(String(assignment.ticket_id), String(assignment.id), assignment.report_json)
+      for (const row of store.repos.assignment.all().filter(row => row.state === 'ended' && isFinalReportState(row.ended_reason) && row.report_json && !store.repos.audit.all().some(audit => audit.action === 'report_delivery_completed' && (audit.detail as any)?.assignmentId === row.id))) {
+        const review = readReview(String(row.ticket_id))
+        const report = review && review.assignmentId === row.id ? reviewedReport(String(row.ticket_id), review) : undefined
+        if (report) await deliverReport(String(row.ticket_id), String(row.id), report)
+      }
       await engine.drainOutbox()
       await watchdog.tick()
       heartbeat = Date.now()
@@ -542,7 +734,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     workers.set(String(assignment.id), worker)
     workerCompletions.set(String(assignment.id), report => (worker as AgentWorkerHandle).settle({ structured: report }))
     await deliverPending(id)
-    track(awaitWorkerResult(id, { id: String(assignment.id), ticketId: id, sessionId }, worker, Number(assignment.retries ?? 0)))
+    track(awaitWorkerResult(id, { id: String(assignment.id), ticketId: id, sessionId }, worker))
     audit('worker_recovered', { assignmentId: String(assignment.id), mode: 'resume' }, id)
   }
 
@@ -605,7 +797,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       if (result.ticketId) {
         const ticket = ticketFor(String(result.ticketId))
         // Only this verified human event may release a question, never unresolved approvals.
-        if (ticket.state === 'waiting_human' && approvalsReady(String(ticket.id)) && mandateValid(ticket)) {
+        if (ticket.state === 'waiting_human' && !readReview(String(ticket.id)) && approvalsReady(String(ticket.id)) && mandateValid(ticket)) {
           const assignment = ticket.current_assignment ? store.repos.assignment.get(ticket.current_assignment) : undefined
           store.repos.ticket.updateByState(ticket.id, 'waiting_human', assignment?.state === 'running' ? 'running' : 'open', { attention_json: null, updated_at: Date.now() })
           audit('human_reply_received', { triggerId: trigger.id }, String(ticket.id))
@@ -624,17 +816,20 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     sessionWork = new SessionWorkSource({
       signal: controller.signal,
       listProjects() {
-        if (!ctx.workspaceRegistry || !ctx.remoteAccess) throw new Error('session_work_projects_unavailable')
-        return ctx.workspaceRegistry.list().map(project => ({ id: String(project.id), title: project.title, sessionIds: [...project.sessionIds], accessible: ctx.remoteAccess!.allows({ kind: 'workspace', id: String(project.id) }) }))
+        const projects: RuntimeContext['workspaceRegistry'] = ctx.get ? ctx.get('workspaceRegistry') : ctx.workspaceRegistry
+        const access = remoteAccess()
+        if (typeof projects?.list !== 'function' || typeof access?.allows !== 'function') throw new Error('session_work_projects_unavailable')
+        return projects.list().map(project => ({ id: String(project.id), title: project.title, sessionIds: [...project.sessionIds], accessible: access.allows({ kind: 'workspace', id: String(project.id) }) === true }))
       },
       async listSessions(signal) {
-        if (!ctx.sessionQuery.listSessions || !ctx.sessionQuery.inspectSession || !ctx.sessionProjections || !ctx.remoteAccess) throw new Error('session_work_unavailable')
-        return ctx.sessionQuery.listSessions(signal)
+        if (typeof remoteAccess()?.allows !== 'function') throw new SessionHostError('session_host_access_unavailable')
+        if (!sessionHost.canProject()) throw new SessionHostError('session_host_projection_unavailable')
+        return sessionHost.list(signal)
       },
       async read(id, signal) {
-        if (!ctx.sessionQuery.inspectSession || !ctx.sessionProjections || !ctx.remoteAccess?.allows({ kind: 'session', id })) throw new Error('session_work_unavailable')
-        return ctx.sessionQuery.inspectSession(id, session => {
-          const cut = ctx.sessionProjections!.snapshot(session, ['title', 'goal', 'todos', 'agentTeam', 'userQuestions'])
+        if (!canAccessSession(id)) throw new Error('session_work_access_unavailable')
+        return sessionHost.project(id, ['title', 'goal', 'todos', 'agentTeam', 'userQuestions'], cut => {
+          if (!canAccessSession(id)) throw new Error('session_work_access_unavailable')
           const { title, goal, todos, agentTeam, userQuestions } = cut.values
           // Historical answers never enter the work-source adapter, even transiently.
           const active = userQuestions && typeof userQuestions === 'object' ? (userQuestions as { active?: unknown }).active : undefined
@@ -642,7 +837,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         }, signal)
       },
       agent: id => ctx.agents.get(id),
-      canAccess: id => ctx.remoteAccess?.allows({ kind: 'session', id }) === true,
+      canAccess: canAccessSession,
       ownedSessionIds: () => [mainId!, ...ownedSessions, ...store.repos.assignment.all().map(row => String(row.session_id))],
       ...scopePreferences,
     })
@@ -650,7 +845,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     await sessionWork.start()
     // The facade is created before workspace binding; services are resolved lazily after ready.
     // Source kinds never share an authority merely because their opaque hashes happen to match.
-    if (!testAdapter?.legacyInput) workspace = createWorkspaceRuntime(store, config, policy, { ctx, mainId: mainId!, source, engine, deliverTicket: deliverPending, approvalsReady, mandateValid, sessionWork: () => sessionWork!.summary() })
+    if (!testAdapter?.legacyInput) workspace = createWorkspaceRuntime(store, config, policy, { ctx, mainId: mainId!, source, engine, deliverTicket: deliverPending, approvalsReady, mandateValid: row => !readReview(idOf(row)) && mandateValid(row), workItems, executionBoundaryVerified: testAdapter ? undefined : boundary.allowed, sessionWork: () => sessionWork!.summary() })
     sessionActions = createSessionActions(store, {
       requireEpoch(epoch) {
         if (disposed || !workspace) throw Object.assign(new Error('session_action_unavailable'), { code: 'session_action_unavailable', status: 503 })
@@ -682,35 +877,19 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     const sameWakeSelection = (current: any, expected: DeliveryModelSelection) => Boolean(current && typeof current === 'object'
       && current.provider === expected.provider && current.model === expected.model
       && (current.reasoningEffort ?? undefined) === (expected.reasoningEffort ?? undefined))
-    /**
-     * Read the persisted composition with a minimal projection cut. `agentPreset` is projected from
-     * the header plus later `agent-preset/selected` events, so it is the authoritative original
-     * composition; the header stays the fallback when no projection surface exists. The model
-     * selection is the persisted projection of the last used/pending route.
-     */
+    /** Read the original composition; an unregistered projection is not proof of no selection. */
     async function readWakeComposition(sessionId: string): Promise<{ agentPreset: string | null; selection: DeliveryModelSelection | null }> {
-      const snapshot = await ctx.sessionQuery.readSession(sessionId)
-      if (!snapshot || typeof snapshot !== 'object' || !snapshot.session || typeof snapshot.session !== 'object' || !Array.isArray(snapshot.events)) throw new Error('delivery wake: invalid persisted session snapshot')
-      const header = snapshot.session
-      if (header.id !== sessionId) throw new Error('delivery wake: persisted session identity mismatch')
-      let agentPreset = typeof header.agentPreset === 'string' && header.agentPreset ? header.agentPreset : null
-      let selection: DeliveryModelSelection | null = null
-      if (ctx.sessionQuery.inspectSession && ctx.sessionProjections) {
-        try {
-          const cut = await ctx.sessionQuery.inspectSession(sessionId, session => {
-            const projected = ctx.sessionProjections!.snapshot(session, ['agentPreset', 'modelSelection'])
-            const preset = projected.values.agentPreset
-            const raw = projected.values.modelSelection as { lastUsed?: any; next?: any } | undefined
-            const current = raw && typeof raw === 'object' ? raw.next ?? raw.lastUsed : undefined
-            const model = current && typeof current === 'object' && typeof current.provider === 'string' && current.provider && typeof current.model === 'string' && current.model
-              ? { provider: current.provider as string, model: current.model as string, ...(typeof current.reasoningEffort === 'string' && current.reasoningEffort ? { reasoningEffort: current.reasoningEffort as string } : {}) }
-              : null
-            return { preset: typeof preset === 'string' && preset ? preset : null, model }
-          })
-          if (cut && typeof cut === 'object') { agentPreset = cut.preset ?? agentPreset; selection = cut.model ?? null }
-        } catch { /* header-only fallback: the preset remains known, the selection stays unknown */ }
-      }
-      return { agentPreset, selection }
+      if (!canAccessSession(sessionId)) throw new SessionHostError('session_host_projection_unavailable')
+      return sessionHost.project(sessionId, ['agentPreset', 'modelSelection'], ({ values }) => {
+        if (!canAccessSession(sessionId)) throw new SessionHostError('session_host_projection_unavailable')
+        const agentPreset = values.agentPreset, raw = values.modelSelection as { lastUsed?: any; next?: any } | undefined
+        if (agentPreset !== null && (typeof agentPreset !== 'string' || !agentPreset) || !raw || typeof raw !== 'object') throw new SessionHostError('session_host_projection_inexact')
+        const current = raw.next ?? raw.lastUsed
+        if (current === null) return { agentPreset, selection: null }
+        if (!current || typeof current.provider !== 'string' || !current.provider || typeof current.model !== 'string' || !current.model) throw new SessionHostError('session_host_projection_inexact')
+        const selection = { provider: current.provider, model: current.model, ...(typeof current.reasoningEffort === 'string' && current.reasoningEffort ? { reasoningEffort: current.reasoningEffort as string } : {}) }
+        return { agentPreset, selection }
+      }, controller.signal)
     }
     /** Fixed failure codes for a wake attempt; no path ever falls back to a new Session. */
     function wakeErrorCode(error: unknown): string {
@@ -726,7 +905,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
      * It never passes an explicit route (only the Host-style live default getters as a fallback) and
      * never selects a model or changes permissions. A failed verification releases the handle again.
      */
-    async function wakeColdTarget(record: Readonly<DeliveryDispatchRecord>, wakeId: string): Promise<DeliveryWakeDecision> {
+    async function wakeColdTarget(record: Readonly<DeliveryDispatchRecord>, wakeId: string, requireCurrent: () => void): Promise<DeliveryWakeDecision> {
       const sessionId = record.target.sessionId
       if (disposed) return { state: 'blocked', code: 'delivery_unavailable' }
       if (ctx.agents.get(sessionId)) { audit('delivery_wake', { sessionId, wakeId, confirmationId: record.confirmationId, outcome: 'already-live' }); return { state: 'live' } }
@@ -734,7 +913,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       if (typeof agents.resume !== 'function') return wakeBlocked(record, wakeId, 'delivery_wake_unavailable')
       if (ctx.get && ctx.get('sessionPersistence') === undefined) return wakeBlocked(record, wakeId, 'delivery_wake_unavailable')
       let composition: Awaited<ReturnType<typeof readWakeComposition>>
-      try { composition = await readWakeComposition(sessionId) } catch (error) { return wakeBlocked(record, wakeId, 'delivery_wake_failed', error) }
+      try { composition = await readWakeComposition(sessionId) } catch (error) { return wakeBlocked(record, wakeId, error instanceof SessionHostError ? 'delivery_wake_unavailable' : 'delivery_wake_failed', error) }
       const preset = composition.agentPreset
       const setup = preset === null ? undefined : async (agentCtx: any): Promise<void> => { await ctx.agentPresets.mount(agentCtx, preset) }
       const defaults = ctx.get ? ctx.get('agentDefaultModel') : ctx.agentDefaultModel
@@ -746,6 +925,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       } : undefined
       let handle: any
       // Keep the Cordis service receiver: AgentRegistry.resume reads its traced context.
+      try { requireCurrent() } catch { return wakeBlocked(record, wakeId, 'delivery_target_changed') }
       try { handle = await agents.resume({ resumeSessionId: sessionId, ...(agentOptions === undefined ? {} : { agentOptions }), ...(setup === undefined ? {} : { setup }) }) }
       catch (error) { return wakeBlocked(record, wakeId, wakeErrorCode(error), error) }
       const agent = handle?.agent
@@ -789,8 +969,8 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       try { return (await readWakeComposition(sessionId)).selection ?? undefined } catch { return undefined }
     }
     /** Exact visual capability of the current route. Missing info, an exception or a non-array is unknown. */
-    async function targetImageCapability(sessionId: string): Promise<DeliveryImageCapability> {
-      const selection = await targetModelRoute(sessionId)
+    async function targetImageCapability(selection: DeliveryModelSelection | undefined): Promise<DeliveryImageCapability> {
+
       if (!selection) return 'unknown'
       const hostLlm = ctx.llm ?? (ctx.get ? ctx.get('llm') : undefined)
       if (!hostLlm || typeof hostLlm.resolveModelInfo !== 'function') return 'unknown'
@@ -801,13 +981,14 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       return modalities.includes('image') ? 'supported' : 'unsupported'
     }
     deliveryConfirmations = createDeliveries(store, {
+      workItems,
       requireEpoch(epoch) { if (disposed || !workspace) throw new WorkspaceError('delivery_unavailable', 503); workspace.requireEpoch(epoch) },
       target: input => sessionWork!.actionTarget(input),
       images: input => images!.verify(input),
-      imageCapability: input => targetImageCapability(input.target.sessionId),
+      imageCapability: async input => targetImageCapability(await targetModelRoute(input.target.sessionId)),
       liveness: deliveryTargetState,
       wake: wakeColdTarget,
-      async dispatch(record, text, imageRefs = []) {
+      async dispatch(record, text, imageRefs, requireCurrent) {
         if (disposed) return { state: 'blocked', code: 'delivery_unavailable' }
         // Text targets are woken by the service before this call; a still-cold target is a lost race.
         const agent = ctx.agents.get(record.target.sessionId)
@@ -815,11 +996,24 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
           if (record.operation === 'stop') auditStop(record, text, { outcome: 'cold', code: 'delivery_target_cold' })
           return { state: 'blocked', code: 'delivery_target_cold' }
         }
+        let verifiedImageRoute: DeliveryModelSelection | undefined
+        const stillCurrent = () => {
+          try {
+            requireCurrent()
+            return !disposed && ctx.agents.get(record.target.sessionId) === agent && agent.id === record.target.sessionId && agent.session?.id === record.target.sessionId
+              && (!verifiedImageRoute || sameWakeSelection(agent.model?.current?.(), verifiedImageRoute))
+          } catch { return false }
+        }
+        if (!stillCurrent()) return { state: 'blocked', code: 'delivery_target_changed' }
         if (record.operation === 'stop') {
           // A stop sends no message and wakes nothing. One Host cancel call, then real evidence.
           if (typeof agent.cancel !== 'function') { auditStop(record, text, { outcome: 'blocked', code: 'delivery_stop_unavailable' }); return { state: 'blocked', code: 'delivery_stop_unavailable' } }
           let before: any
           try { before = await ctx.sessionQuery.readSession(record.target.sessionId) } catch { before = undefined }
+          if (!stopSnapshot(before, record.target.sessionId) || !stillCurrent()) {
+            auditStop(record, text, { outcome: 'blocked', code: 'delivery_target_changed' })
+            return { state: 'blocked', code: 'delivery_target_changed' }
+          }
           try { await agent.cancel({ kind: 'user' }) } catch {
             auditStop(record, text, { outcome: 'unknown', code: 'delivery_dispatch_unknown' })
             return { state: 'dispatch_unknown', code: 'delivery_dispatch_unknown' }
@@ -828,6 +1022,10 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
             // A stop's evidence is the Host cancellation plus the target's turn state, not a message
             // durability barrier: the delivery flush contract belongs to the three text operations.
             const after = await ctx.sessionQuery.readSession(record.target.sessionId)
+            if (!stopSnapshot(after, record.target.sessionId)) {
+              auditStop(record, text, { outcome: 'unknown', code: 'delivery_dispatch_unknown' })
+              return { state: 'dispatch_unknown', code: 'delivery_dispatch_unknown' }
+            }
             // An observed aborted turn is the strongest evidence. Otherwise a Host-confirmed cancel
             // counts only if no turn remains open; a still-running turn stays honestly unknown.
             const abort = stopAbortEvidence(after, record.at)
@@ -850,7 +1048,9 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         let content: any[] = [{ type: 'text', text }]
         if (imageRefs.length) {
           if (!Array.isArray(imageRefs) || !imageRefs.every((image: DeliveryImageReference) => image && typeof image.imageId === 'string' && typeof image.digest === 'string' && /^[a-f0-9]{64}$/.test(image.digest))) return { state: 'blocked', code: 'delivery_image_original_changed' }
-          const capability = await targetImageCapability(record.target.sessionId)
+          verifiedImageRoute = await targetModelRoute(record.target.sessionId)
+          if (!verifiedImageRoute || !stillCurrent()) return { state: 'blocked', code: 'delivery_image_model_unsupported' }
+          const capability = await targetImageCapability(verifiedImageRoute)
           if (capability !== 'supported') return { state: 'blocked', code: 'delivery_image_model_unsupported' }
           const attachments = ctx.get ? ctx.get('attachments') : ctx.attachments
           if (!attachments || typeof attachments.saveImage !== 'function') return { state: 'blocked', code: 'delivery_image_attachment_unavailable' }
@@ -870,7 +1070,10 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
             // Durable Host attachment creation happens only after the dispatch fence exists; the
             // service calls this adapter exactly once per confirmed dispatch.
             const created: any[] = []
-            for (const original of material.originals) created.push(await attachments.saveImage({ data: original.bytes, mediaType: 'image/png', name: `${original.digest}.png` }))
+            for (const original of material.originals) {
+              if (!stillCurrent()) return { state: 'blocked', code: 'delivery_target_changed' }
+              created.push(await attachments.saveImage({ data: original.bytes, mediaType: 'image/png', name: `${original.digest}.png` }))
+            }
             const blocks = created.map(ref => ({ type: 'image' as const, attachment: ref }))
             // The Host owns the stored encoding (normalization may re-encode); the submitted bytes were
             // already digest-checked above. Only the durable reference shape is required here.
@@ -882,6 +1085,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
             content = [{ type: 'text', text }, ...blocks]
           } catch { return { state: 'dispatch_unknown', code: 'delivery_image_upload_unknown' } }
         }
+        if (!stillCurrent()) return { state: 'blocked', code: 'delivery_target_changed' }
         const value = { ...message(text), content, id: record.messageId, source: { kind: 'superagent', form: 'notice', summary: 'Superagent delivery' } }
         try {
           if (record.operation === 'continue') await agent.followup(value)
@@ -892,7 +1096,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         try {
           if (!ctx.sessions || await ctx.sessions.flush(agent.session) !== true) return { state: 'dispatch_unknown', code: 'delivery_dispatch_unknown' }
           const snapshot = await ctx.sessionQuery.readSession(record.target.sessionId)
-          if (!deliverySeen(snapshot, record.messageId!)) return { state: 'dispatch_unknown', code: 'delivery_dispatch_unknown' }
+          if (!deliverySeen(snapshot, record.target.sessionId, record.messageId!)) return { state: 'dispatch_unknown', code: 'delivery_dispatch_unknown' }
           return { state: 'accepted' }
         } catch { return { state: 'dispatch_unknown', code: 'delivery_dispatch_unknown' } }
       },
@@ -900,6 +1104,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         try {
           const snapshot = await ctx.sessionQuery.readSession(record.target.sessionId)
           if (record.operation === 'stop') {
+            if (!stopSnapshot(snapshot, record.target.sessionId)) return undefined
             const abort = stopAbortEvidence(snapshot, record.at)
             if (!abort) {
               // Without an abort event a crash-left stop stays unknown: a call that may never have
@@ -909,7 +1114,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
             return { dispatchId: record.dispatchId, confirmationId: record.confirmationId, sessionId: record.target.sessionId,
               digest: record.digest, durable: true, interrupted: true, stopEvidence: abort }
           }
-          if (!deliverySeen(snapshot, record.messageId!)) return undefined
+          if (!deliverySeen(snapshot, record.target.sessionId, record.messageId!)) return undefined
           return { dispatchId: record.dispatchId, confirmationId: record.confirmationId, sessionId: record.target.sessionId,
             digest: record.digest, messageId: record.messageId!, durable: true, accepted: true }
         } catch { return undefined }
@@ -922,23 +1127,32 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     /** Installed Host answer service, read lazily so an older installation degrades to explicit block. */
     const hostUserQuestions = (): RuntimeContext['userQuestions'] => ctx.get ? ctx.get('userQuestions') : ctx.userQuestions
     /** Read the bounded timed-question projection; only `active` leaves this callback. */
-    const questionSnapshot = (sessionId: string, binding: Readonly<SessionTargetBinding>, signal?: AbortSignal) => {
-      if (!ctx.sessionQuery.inspectSession || !ctx.sessionProjections || !ctx.remoteAccess?.allows({ kind: 'session', id: sessionId })) throw new WorkspaceError('session_decision_projection_unavailable', 503)
-      return ctx.sessionQuery.inspectSession(sessionId, session => {
-        const project = () => {
-          const cut = ctx.sessionProjections!.snapshot(session, ['userQuestions'])
-          const value = cut.values.userQuestions as any, active = value?.active
-          // Permission and plan-review intents must remain in their original Host approval surface.
-          const complete = Number.isSafeInteger(cut.asOfSeq) && cut.asOfSeq >= -1 && value && Array.isArray(active) && active.length <= 64 && active.every((call: any) => Array.isArray(call?.questions) && call.questions.length > 0 && call.questions.every((question: any) => question && typeof question === 'object' && question.intent === undefined))
-          const projection: SessionDecisionProjection = { availability: ctx.agents.get(sessionId) ? 'live' : 'cold', complete: Boolean(complete), asOfSeq: cut.asOfSeq,
-            active: complete ? structuredClone(active) : [] }
-          return { ...projection, snapshotRevision: sessionDecisionSnapshotDigest(binding as SessionTargetBinding, projection) }
-        }
-        const cut = project()
+    const questionKeys = ['userQuestions'] as const
+    const questionSnapshot = async (sessionId: string, binding: Readonly<SessionTargetBinding>) => {
+      if (!canAccessSession(sessionId)) throw new WorkspaceError('session_decision_projection_unavailable', 503)
+      const agent = ctx.agents.get(sessionId)
+      const project = (cut: SessionProjectionCut) => {
+        const value = cut.values.userQuestions as any, active = value?.active
+        // Permission and plan-review intents must remain in their original Host approval surface.
+        const complete = Array.isArray(active) && active.length <= 64 && active.every((call: any) => Array.isArray(call?.questions) && call.questions.length > 0 && call.questions.every((question: any) => question && typeof question === 'object' && question.intent === undefined))
+        const projection: SessionDecisionProjection = { availability: agent ? 'live' : 'cold', complete, asOfSeq: cut.asOfSeq, active: complete ? structuredClone(active) : [] }
+        return { ...projection, snapshotRevision: sessionDecisionSnapshotDigest(binding as SessionTargetBinding, projection) }
+      }
+      try {
+        const cut = await sessionHost.project(sessionId, questionKeys, project, controller.signal)
         return { ...cut, fence() {
-          if (disposed || controller.signal.aborted || !ctx.remoteAccess?.allows({ kind: 'session', id: sessionId }) || project().snapshotRevision !== cut.snapshotRevision) throw new WorkspaceError('session_decision_question_changed', 409)
+          const changed = () => new WorkspaceError('session_decision_question_changed', 409)
+          if (disposed || controller.signal.aborted || !canAccessSession(sessionId) || ctx.agents.get(sessionId) !== agent) throw changed()
+          if (agent) {
+            let current: SessionProjectionCut
+            try { current = sessionHost.liveProjection(agent.session, questionKeys) } catch { throw changed() }
+            if (project(current).snapshotRevision !== cut.snapshotRevision) throw changed()
+          }
         } }
-      }, signal ?? controller.signal)
+      } catch (error) {
+        if (error instanceof SessionHostError) throw new WorkspaceError('session_decision_projection_unavailable', 503)
+        throw error
+      }
     }
     /** Fixed, non-echoing reason for one Host answer-contract refusal. */
     const answerRefusal = (error: unknown): SessionDecisionDispatchDecision => {
@@ -952,7 +1166,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     }
     sessionDecisions = createSessionDecisions(store, {
       requireEpoch(epoch) { if (disposed || !workspace) throw new WorkspaceError('session_decision_unavailable', 503); workspace.requireEpoch(epoch) },
-      target: input => sessionWork!.actionTarget(input),
+      target: input => sessionWork!.actionTarget(input).catch(sessionHostFailure),
       questions: binding => questionSnapshot(binding.sessionId, binding),
       /**
        * Answer authority: exact live ordinary root, exact current bounded projection equal to the
@@ -992,7 +1206,7 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       async authorized(record) {
         if (disposed || controller.signal.aborted || !workspace || !sessionWork) return false
         workspace.requireEpoch(record.epoch)
-        if (!ctx.remoteAccess?.allows({ kind: 'session', id: record.target.sessionId })) return false
+        if (!canAccessSession(record.target.sessionId)) return false
         return (await sessionWork.authorize(record.target.sessionId)) === true
       },
       /** Exactly one Host answer call for a fenced action; no retry, wake or alternate identity. */
@@ -1014,15 +1228,15 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
        * It cannot distinguish another authorized answer for the same call; the Host allows one reply.
        */
       async evidence(record: SessionDecisionRecord) {
-        if (!ctx.sessionQuery.inspectSession || !ctx.sessionProjections || !ctx.remoteAccess?.allows({ kind: 'session', id: record.target.sessionId })) return undefined
+        const sessionId = record.target.sessionId
+        if (!canAccessSession(sessionId)) return undefined
         try {
-          const cut = await ctx.sessionQuery.inspectSession(record.target.sessionId, session => {
-            const projected = ctx.sessionProjections!.snapshot(session, ['userQuestions'])
-            const value = projected.values.userQuestions as { active?: unknown; settled?: unknown } | undefined
-            const active = Array.isArray(value?.active) ? value.active : [], settled = Array.isArray(value?.settled) ? value.settled : []
-            return { active: active.some((call: any) => call?.callId === record.callId), settled: settled.some((call: any) => call?.callId === record.callId) }
+          const seen = await sessionHost.project(sessionId, questionKeys, ({ values }) => {
+            const value = values.userQuestions as { active?: unknown; settled?: unknown } | undefined
+            return Array.isArray(value?.active) && Array.isArray(value?.settled)
+              && !value.active.some((call: any) => call?.callId === record.callId) && value.settled.some((call: any) => call?.callId === record.callId)
           }, controller.signal)
-          if (!cut || cut.active !== false || cut.settled !== true) return undefined
+          if (!seen || !canAccessSession(sessionId)) return undefined
           return { actionId: record.actionId, sessionId: record.target.sessionId, callId: record.callId, snapshotRevision: record.snapshot.revision, digest: record.digest, durable: true as const, accepted: true as const }
         } catch { return undefined }
       },
@@ -1127,8 +1341,80 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       if (disposed) return { ok: false, code: 'SA_RUNTIME_STOPPED' }
       const sessionId = exec?.agent?.id
       const worker = sessionId ? assignmentFor(sessionId) : undefined
-      const routerCommands = ['ticket_list', 'ticket_status', 'ticket_cancel', 'assignment_start', 'assignment_stop', 'ticket_resume', 'ticket_create', 'channel_reply', 'human_ask']
+      if (name === 'ticket_review') return { ok: false, code: 'SA_REVIEW_REQUIRES_OWNER' }
+      const routerCommands = ['ticket_list', 'ticket_status', 'ticket_cancel', 'assignment_start', 'assignment_stop', 'ticket_resume', 'ticket_create', 'channel_reply', 'human_ask', 'session_work', 'session_read']
       if (routerCommands.includes(name) && (sessionId !== mainId || ctx.agents.get(mainId!) !== exec.agent)) return { ok: false, code: 'SA_ROUTER_IDENTITY_REQUIRED' }
+      if (name === 'session_work') {
+        if (!sessionWork) return { ok: false, code: 'SA_SESSION_WORK_UNAVAILABLE' }
+        const query = typeof args?.query === 'string' ? args.query.trim() : ''
+        const projectKey = typeof args?.projectKey === 'string' ? args.projectKey : undefined
+        const targetId = typeof args?.sessionId === 'string' ? args.sessionId : undefined
+        const limit = args?.limit === undefined ? 20 : args.limit
+        if (args?.query !== undefined && (!query || query.length > 200) || projectKey !== undefined && !validProjectKeyForTool(projectKey) || targetId !== undefined && !validSessionIdForTool(targetId) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) return { ok: false, code: 'SA_SESSION_WORK_INVALID_INPUT' }
+        try {
+          if (!query && !targetId) {
+            const page = await sessionWork.list({ view: 'included', ...(projectKey ? { projectKey } : {}), limit })
+            const items = Array.isArray(page.items) ? page.items.map(safeSessionWorkItem) : []
+            return { ok: true, code: 'SA_OK', status: page.state === 'partial' ? 'blocked' : page.state === 'unavailable' ? 'blocked' : items.length ? 'located' : 'no_match', ...(!['ready'].includes(page.state) ? { error: page.error ?? 'session_work_unavailable' } : {}), items, total: page.total, hasMore: page.hasMore, ...(page.next ? { next: page.next } : {}) }
+          }
+          const locate = await sessionWork.locate({ text: query, ...(targetId ? { sessionId: targetId } : {}), ...(projectKey ? { projectKey } : {}) })
+          if (query || targetId) {
+            const candidates = Array.isArray(locate.candidates) ? locate.candidates.map(safeSessionCandidate) : []
+            const locateCode = 'code' in locate ? locate.code : undefined
+            if (locate.status === 'no_match' && query && !targetId && !projectKey) {
+              const directory = await sessionWork.search({ query, limit })
+              if (directory.state === 'partial') return { ok: true, code: 'SA_OK', status: 'blocked', error: 'locate_coverage_partial', candidates: [] }
+              const projectRefs: Array<{ key: string }> = (Array.isArray(directory.items) ? directory.items : []).filter((item: any) => item?.kind === 'project' && typeof item.key === 'string').map((item: any) => ({ key: item.key }))
+              const projectItems: any[] = []
+              for (const project of projectRefs.slice(0, limit)) {
+                const page = await sessionWork.list({ view: 'included', projectKey: `project:${String(project.key)}`, limit })
+                if (page.state === 'partial') return { ok: true, code: 'SA_OK', status: 'blocked', error: 'locate_coverage_partial', candidates: [] }
+                projectItems.push(...(Array.isArray(page.items) ? page.items : []))
+              }
+              const projectCandidates = [...new Map(projectItems.map(item => [item.sessionId, item])).values()].slice(0, limit).map(safeSessionCandidate)
+              if (!projectCandidates.length) return { ok: true, code: 'SA_OK', status: 'no_match', candidates }
+              return { ok: true, code: 'SA_OK', status: 'clarify', error: projectCandidates.length > 1 ? 'target_ambiguous' : 'title_only_match', candidates: projectCandidates }
+            }
+            if (locate.status !== 'located' || !locate.target) return { ok: true, code: 'SA_OK', status: locate.status, ...(locateCode ? { error: locateCode } : {}), candidates }
+            const key = projectKey ?? sessionProjectKeyForTool(locate.target.project)
+            if (!key) return { ok: true, code: 'SA_OK', status: 'blocked', error: 'membership_unknown', candidates }
+            const page = await sessionWork.list({ view: 'included', projectKey: key, focusSession: locate.target.sessionId, limit: 1 })
+            const items = Array.isArray(page.items) ? page.items.map(safeSessionWorkItem) : []
+            return { ok: true, code: 'SA_OK', status: 'located', target: items[0] ?? safeSessionCandidate(locate.target), candidates, items }
+          }
+          const page = await sessionWork.list({ view: 'included', ...(projectKey ? { projectKey } : {}), limit })
+          const items = Array.isArray(page.items) ? page.items.map(safeSessionWorkItem) : []
+          return { ok: true, code: 'SA_OK', status: page.state === 'partial' ? 'blocked' : page.state === 'unavailable' ? 'blocked' : items.length ? 'located' : 'no_match', ...(!['ready'].includes(page.state) ? { error: page.error ?? 'session_work_unavailable' } : {}), items, total: page.total, hasMore: page.hasMore, ...(page.next ? { next: page.next } : {}) }
+        } catch (error) {
+          return { ok: false, code: error instanceof WorkspaceError ? `SA_${String(error.code).toUpperCase()}` : 'SA_SESSION_WORK_FAILED' }
+        }
+      }
+      if (name === 'session_read') {
+        if (!sessionWork) return { ok: false, code: 'SA_SESSION_WORK_UNAVAILABLE' }
+        const targetId = typeof args?.sessionId === 'string' ? args.sessionId : ''
+        const limit = args?.limit === undefined ? SESSION_READ_DEFAULT_MESSAGES : args.limit
+        if (!validSessionIdForTool(targetId) || !Number.isSafeInteger(limit) || limit < 1 || limit > SESSION_READ_MAX_MESSAGES) return { ok: false, code: 'SA_SESSION_READ_INVALID_INPUT' }
+        try {
+          if (!await sessionWork.authorize(targetId)) {
+            audit('session_read', { sessionId: targetId, limit, outcome: 'denied' })
+            return { ok: false, code: 'SA_SESSION_SCOPE_DENIED' }
+          }
+          const snapshot = await ctx.sessionQuery.readSession(targetId)
+          if (snapshot?.session?.id !== targetId || !Array.isArray(snapshot.events)) return { ok: false, code: 'SA_SESSION_READ_FAILED' }
+          // The Host read can take a while: an exclusion, access loss or roster change in that
+          // window must not leak text after the scope check passed. Recheck before folding.
+          if (!await sessionWork.authorize(targetId)) {
+            audit('session_read', { sessionId: targetId, limit, outcome: 'denied' })
+            return { ok: false, code: 'SA_SESSION_SCOPE_DENIED' }
+          }
+          const visible = foldConversation(snapshot.events).filter(item => item.kind === 'user' || item.kind === 'assistant')
+          const messages = visible.slice(-limit).map(item => ({ id: item.id, seq: item.seq, at: item.at, kind: item.kind, text: item.text.slice(0, SESSION_READ_MAX_CHARS), ...(item.text.length > SESSION_READ_MAX_CHARS ? { truncated: true } : {}) }))
+          const hasMore = visible.length > limit
+          // Audit metadata only: bounded counts and the target id, never message text or a digest.
+          audit('session_read', { sessionId: targetId, limit, outcome: 'ok', returned: messages.length, truncated: messages.filter(message => 'truncated' in message).length, hasMore })
+          return { ok: true, code: 'SA_OK', sessionId: targetId, limit, maxMessages: SESSION_READ_MAX_MESSAGES, maxChars: SESSION_READ_MAX_CHARS, hasMore, messages }
+        } catch { return { ok: false, code: 'SA_SESSION_READ_FAILED' } }
+      }
       if (name === 'ticket_list') return { ok: true, code: 'SA_OK', items: store.repos.ticket.all().map(row => ({ id: row.id, state: row.state, title: row.title })) }
       if (name === 'ticket_status') { const row = ticketFor(args.ticketId); return { ok: true, code: 'SA_OK', ticket: { id: row.id, title: row.title, state: row.state } } }
       if (name === 'ticket_cancel') return { ok: await stopTicket(args.ticketId, args.reason), code: 'SA_STOPPED' }
@@ -1181,14 +1467,16 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
       }
       if (name === 'report_progress') {
         const previous = worker.report_json as any
+        if (isFinalReportState(previous?.state)) return { ok: false, code: 'SA_REPORT_DUPLICATE' }
         const progressed = Array.isArray(args.done) && args.done.some((entry: string) => typeof entry === 'string' && entry.trim() && !(previous?.done ?? []).includes(entry))
         store.repos.assignment.updateByState(worker.id, 'running', 'running', { report_json: args, ...(progressed ? { last_progress_at: Date.now() } : {}) })
         return { ok: true, code: 'SA_PROGRESS_RECORDED' }
       }
       if (name === 'report_result') {
+        if (!testAdapter && ctx.agents.get(sessionId) !== exec.agent) return { ok: false, code: 'SA_ASSIGNMENT_UNBOUND' }
         const checked = inspectReport(args, ticket.brief_json as TicketBrief)
         if (!checked.valid) return { ok: false, code: 'SA_REPORT_INVALID', errors: checked.errors }
-        if ((worker.report_json as any)?.state === 'ready') return { ok: false, code: 'SA_REPORT_DUPLICATE' }
+        if (isFinalReportState((worker.report_json as any)?.state)) return { ok: false, code: 'SA_REPORT_DUPLICATE' }
         store.repos.assignment.updateByState(worker.id, 'running', 'running', { report_json: args, last_progress_at: Date.now() })
         // The L1 Agent owns no Host activation result: its final structured report is
         // the completion signal for the same Ticket/Assignment state machine.
@@ -1214,6 +1502,26 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
     },
     panelPorts: {
       async workspace(input?: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.workspace(input) },
+      async outputPreview(input: { epoch: string; id: string; ref: string }) {
+        input = structuredClone(input)
+        await ready
+        if (!workspace || disposed) throw new WorkspaceError('workspace_unavailable', 503)
+        workspace.requireEpoch(input.epoch)
+        const result = ownerOutput(input)
+        if (!result) throw new WorkspaceError('artifact_unavailable', 409)
+        audit('ticket.output_preview', { itemId: input.id, ref: input.ref, size: result.size })
+        return result
+      },
+      async workItemViews(input: TaskQuery) {
+        input = structuredClone(input)
+        await ready
+        if (!workspace || disposed) throw new WorkspaceError('workspace_unavailable', 503)
+        workspace.requireEpoch(input.epoch)
+        const result = await queryOwnerTasks(store, workItems, workItemViews, ids => sessionWork?.taskMembership(ids) ?? Promise.resolve(new Map()), input)
+        if (disposed) throw new WorkspaceError('workspace_unavailable', 503)
+        workspace.requireEpoch(input.epoch)
+        return result
+      },
       async conversation(input: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.conversation(input) },
       async command(input: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.command(input) },
       async cancelCommand(input: any) { await ready; if (!workspace) throw Object.assign(new Error('workspace_unavailable'), { code: 'workspace_unavailable', status: 503 }); return workspace.cancelCommand(input) },
@@ -1226,21 +1534,35 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         if (boundary.allowed && receipt.state === 'consumed' && receipt.ticketId) requestPump()
         return receipt
       },
-      async sessionWork(input: { action: 'list' | 'set-included' | 'projects' | 'set-project-included'; epoch: string; view?: 'included' | 'excluded'; cursor?: string; limit?: number; projectKey?: string; projectId?: string; sessionId?: string; included?: boolean; revision?: string }) {
+      /** Trusted owner panel port only; never register this as a Router or Worker tool. */
+      async ticketReview(input: TicketReviewInput) {
+        input = structuredClone(input)
+        await ready
+        if (!workspace || disposed) throw new WorkspaceError('ticket_review_unavailable', 503)
+        workspace.requireEpoch(input?.epoch)
+        return ticketReview(input)
+      },
+      async sessionWork(input: { action: 'search' | 'list' | 'set-included' | 'projects' | 'set-project-included'; epoch: string; query?: string; focusProject?: string; focusSession?: string; view?: 'included' | 'excluded'; cursor?: string; limit?: number; projectKey?: string; projectId?: string; sessionId?: string; included?: boolean; revision?: string }) {
         await ready
         if (!workspace || !sessionWork || disposed) throw Object.assign(new Error('session_work_unavailable'), { code: 'session_work_unavailable', status: 503 })
         workspace.requireEpoch(input.epoch)
-        if (input.action === 'list') return sessionWork.list({ ...(input.view === undefined ? {} : { view: input.view }), ...(input.cursor === undefined ? {} : { cursor: input.cursor }), ...(input.limit === undefined ? {} : { limit: input.limit }), ...(input.projectKey === undefined ? {} : { projectKey: input.projectKey }) } satisfies SessionWorkListInput)
-        if (input.action === 'projects') return sessionWork.listScopeProjects({ cursor: input.cursor, limit: input.limit })
-        if (input.action === 'set-project-included' && typeof input.projectId === 'string' && typeof input.included === 'boolean' && typeof input.revision === 'string') return sessionWork.setProjectIncluded(input.projectId, input.included, { revision: input.revision })
-        if (input.action === 'set-included' && typeof input.sessionId === 'string' && typeof input.included === 'boolean' && typeof input.revision === 'string') return sessionWork.setIncluded(input.sessionId, input.included, { revision: input.revision })
+        if (input.action === 'list') return sessionWork.list({ ...(input.focusSession ? { focusSession: input.focusSession } : {}), ...(input.view === undefined ? {} : { view: input.view }), ...(input.cursor === undefined ? {} : { cursor: input.cursor }), ...(input.limit === undefined ? {} : { limit: input.limit }), ...(input.projectKey === undefined ? {} : { projectKey: input.projectKey }) } satisfies SessionWorkListInput)
+        if (input.action === 'search' && typeof input.query === 'string') {
+          const result = await sessionWork.search({ query: input.query, revision: input.revision, cursor: input.cursor, limit: input.limit }).catch(sessionHostFailure)
+          if (disposed) throw new WorkspaceError('workspace_unavailable', 503)
+          workspace.requireEpoch(input.epoch)
+          return result
+        }
+        if (input.action === 'projects') return sessionWork.listScopeProjects({ cursor: input.cursor, limit: input.limit, focusProject: input.focusProject }).catch(sessionHostFailure)
+        if (input.action === 'set-project-included' && typeof input.projectId === 'string' && typeof input.included === 'boolean' && typeof input.revision === 'string') return sessionWork.setProjectIncluded(input.projectId, input.included, { revision: input.revision }).catch(sessionHostFailure)
+        if (input.action === 'set-included' && typeof input.sessionId === 'string' && typeof input.included === 'boolean' && typeof input.revision === 'string') return sessionWork.setIncluded(input.sessionId, input.included, { revision: input.revision }).catch(sessionHostFailure)
         throw Object.assign(new Error('invalid_input'), { code: 'invalid_input', status: 400 })
       },
       async sessionLocate(input: { epoch: string; text: string; sessionId?: string; revision?: string }) {
         await ready
         if (!workspace || !sessionWork || disposed) throw Object.assign(new Error('session_work_unavailable'), { code: 'session_work_unavailable', status: 503 })
         workspace.requireEpoch(input.epoch)
-        const result = await sessionWork.locate(input)
+        const result = await sessionWork.locate(input).catch(sessionHostFailure)
         workspace.requireEpoch(input.epoch)
         return result
       },
@@ -1295,6 +1617,21 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         if (action === 'status') return sessionDecisions.status(payload)
         if (action === 'close') return sessionDecisions.close(payload)
         throw new WorkspaceError('invalid_input', 400)
+      },
+      async chatModels(input: import('./workspace/chat-model.js').ChatModelRequest) {
+        await ready
+        if (!workspace || disposed || !mainId) throw new WorkspaceError('workspace_unavailable', 503)
+        const id = mainId, llm = ctx.llm ?? ctx.get?.('llm')
+        if (!llm?.resolveCallConfig) throw new WorkspaceError('chat_model_unavailable', 503)
+        return chatModels(input, {
+          agent: () => ctx.agents.get(id), catalog: stageCatalog,
+          requireEpoch(epoch) {
+            if (!workspace || disposed || mainId !== id) throw new WorkspaceError('workspace_unavailable', 503)
+            workspace.requireEpoch(epoch)
+          },
+          validate: selection => llm.resolveCallConfig(selection),
+
+        })
       },
       async stageModels(input: any) {
         input = structuredClone(input)
@@ -1363,10 +1700,13 @@ export function createRuntime(ctx: RuntimeContext, store: Store, config: Config,
         if (action === 'release') return images.release(payload)
         throw Object.assign(new Error('invalid_input'), { code: 'invalid_input', status: 400 })
       },
-      async health() { return { ok: initialization === 'ready' && !disposed, runtime: { state: disposed ? 'stopped' : initialization, ...(initialization === 'failed' ? { code: 'SA_RUNTIME_INITIALIZATION_FAILED' } : {}) },
+      async health() { return { host: healthHost(), ...ownerLedger(store), ok: initialization === 'ready' && !disposed, runtime: { state: disposed ? 'stopped' : initialization, ...(initialization === 'failed' ? { code: 'SA_RUNTIME_INITIALIZATION_FAILED' } : {}) },
         executionBoundary: { requested: boundary.requested, state: boundary.allowed ? 'verified-dir' : 'unverified', reason: boundary.reason, ...(boundary.receiptDigest === undefined ? {} : { receiptDigest: boundary.receiptDigest }) },
         isolation: { shell: 'seatbelt', platformSupported: isolated.availability().ok, activeProcessGroups: isolated.activeGroups(), networkPolicy: 'unrestricted' },
-        db: { version: store.version }, watchdog: { lastAt: heartbeat }, sessionChannel: { delivery: 'durable-chat-notice', modelWakeup: false, visualVerification: 'pending-human' }, outbox: { pending: store.repos.outbound.all().filter(row => row.state === 'pending').length }, sources: await Promise.all(sources.all().map(async source => ({ id: source.id, kind: source.kind, attended: source.attended, ...await source.health() }))) } },
+        db: { version: store.version }, watchdog: { lastAt: heartbeat }, sessionChannel: { delivery: 'durable-chat-notice', modelWakeup: false, visualVerification: 'pending-human' }, outbox: { pending: store.repos.outbound.all().filter(row => row.state === 'pending').length }, sources: await Promise.all(sources.all().map(async source => {
+          const { ok, lastAt, paused } = await source.health() as any
+          return { kind: source.kind, attended: source.attended === true, ok: ok === true, lastAt: Number.isSafeInteger(lastAt) ? lastAt : null, paused: paused === true }
+        })) } },
       async sources() { return Promise.all(sources.all().map(async source => ({ id: source.id, kind: source.kind, attended: source.attended, paused: config.paused || engine.paused(), ...await source.health() }))) },
       ownsTicketTransitions: true,
       // Persist stop BEFORE interruption/disposal; late reports cannot win this window.

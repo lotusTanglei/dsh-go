@@ -12,6 +12,8 @@ export interface ConversationItem {
   /** Plain text, not HTML or Markdown. Render with a text node, never innerHTML. */
   text: string
   stage?: string
+  /** Reply evidence is independent of durable input delivery. */
+  replyState?: 'waiting' | 'tools' | 'replied' | 'failed' | 'stopped' | 'empty'
 }
 
 export interface ConversationPageOptions {
@@ -53,6 +55,7 @@ interface Turn {
   number: number
   /** Only the batch proposed since the last step/start can be rejected by pre-step. */
   batch: Set<string>
+  awaiting: Set<string>
   targets: Set<Target>
   enteredStep: boolean
   certain: boolean
@@ -131,6 +134,17 @@ function fold(events: readonly any[]): { rows: Row[]; watermark: number } {
     })
   }
 
+  function updateReply(state: NonNullable<ConversationItem['replyState']>, event: any): void {
+    if (!turn) return
+    for (const id of turn.awaiting) {
+      const row = rows.get(id)!
+      if (row.item.replyState === state) continue
+      row.item.replyState = state
+      row.item.lastSeq = event.seq
+      row.lastSlot = eventSlot++
+    }
+  }
+
   function uncertain(event: any): void {
     queuesCertain = false
     if (turn) turn.certain = false
@@ -151,7 +165,7 @@ function fold(events: readonly any[]): { rows: Row[]; watermark: number } {
     const data = event.data
 
     if (event.type === 'turn/start') {
-      turn = isSeq(data?.turn) ? { number: data.turn, batch: new Set(), targets: new Set(), enteredStep: false, certain: queuesCertain } : undefined
+      turn = isSeq(data?.turn) ? { number: data.turn, batch: new Set(), awaiting: new Set(), targets: new Set(), enteredStep: false, certain: queuesCertain } : undefined
       continue
     }
     if (event.type === 'step/start') {
@@ -167,6 +181,12 @@ function fold(events: readonly any[]): { rows: Row[]; watermark: number } {
         for (const id of turn.batch) {
           if (rows.get(id)?.item.stage === 'claimed') stage(id, 'rejected', event)
         }
+      }
+      if (turn && data?.turn === turn.number) {
+        const reason = data?.reason?.kind
+        if (reason === 'error') updateReply('failed', event)
+        else if (reason === 'aborted' || reason === 'interrupted') updateReply('stopped', event)
+        else if (typeof reason === 'string') updateReply('empty', event)
       }
       // A mismatched end cannot lend its blocked reason to another turn's claim.
       turn = undefined
@@ -225,6 +245,10 @@ function fold(events: readonly any[]): { rows: Row[]; watermark: number } {
     if (event.type === 'user/message') {
       const kind = visibleKind(data)
       if (kind) upsert(data, kind, 'admitted', event)
+      if (kind === 'user' && turn && rows.get(data.id)?.item.kind === 'user') {
+        turn.awaiting.add(data.id)
+        updateReply('waiting', event)
+      }
       if (isId(data?.id)) turn?.batch.delete(data.id)
       continue
     }
@@ -232,6 +256,14 @@ function fold(events: readonly any[]): { rows: Row[]; watermark: number } {
       const message = data?.message
       if (isRecord(message) && isId(message.id) && message.role === 'assistant' && message.source?.kind === 'model') {
         upsert(message, 'assistant', undefined, event)
+        if (turn && data.turn === turn.number && Array.isArray(message.content)) {
+          if (rows.get(message.id)?.item.kind === 'assistant' && textContent(message).trim()) {
+            updateReply('replied', event)
+            turn.awaiting.clear()
+          } else if (message.content.some((block: any) => block?.type === 'tool-call')) {
+            updateReply('tools', event)
+          }
+        }
       }
     }
   }

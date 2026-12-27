@@ -4,12 +4,57 @@ export function createGoSettings(React: any, request: (path: string, body: any, 
   const copy: Record<string, string> = {
     Refresh: '刷新核实', Back: '返回列表', Saved: 'Host 已确认保存', Blocked: '已阻止', Unknown: '未知', Loading: '正在处理，请稍候…',
     Failed: '请求失败，请刷新核实；未自动重试。', MutationStatus: '核实原请求状态', MutationClose: '封存缺记录 ID，不重做', MutationClosed: 'Host 已永久封存原 ID；请刷新并显式载入最新配置后再编辑。', MutationRejected: 'Host 已明确拒绝，原请求与拒绝证据已保留；未视为保存成功。', MutationRecorded: 'Host 已记录原请求，结果尚未确定；保持锁定，只能核实状态。',
-    MutationHistory: '配置变更回执记录', UnknownMutation: '上次变更结果未知。原请求已保留，禁止改写或重新提交；请核实原请求状态。', ResetForm: '载入 Host 最新配置（替换当前表单）', OldEpoch: '旧工作区草稿，只读保留；不能复用旧授权。', ModelsIntro: '这里只配置未来阶段的模型路由，不进行真实模型调用或测试。既有会话保留原模型，不支持覆盖既有会话。', Provider: '外发服务商',
+    MutationHistory: '配置变更回执记录', UnknownMutation: '上次变更结果未知。原请求已保留，禁止改写或重新提交；请核实原请求状态。', ResetForm: '重新加载并替换表单', OldEpoch: '旧工作区草稿，只读保留；不能复用旧授权。', ModelsIntro: '仅影响后续阶段，既有会话保留原模型。', Provider: '外发服务商',
     Model: '模型', Effort: '推理强度', EffortDefault: '采用模型默认值', Inherit: '继承默认路由', Override: '单阶段覆盖', Effective: 'Host 当前有效路由',
-    Unsaved: '编辑值尚未保存，不是当前生效路由。', Version: 'Host 配置版本', Capabilities: '能力证据', Vision: '图像', Tools: '工具', Structured: '结构化输出',
+    Unsaved: '更改尚未保存。', Version: 'Host 配置版本', Capabilities: '能力证据', Vision: '图像', Tools: '工具', Structured: '结构化输出',
     ModelsTitle: '阶段模型', Default: '默认路由', Known: '已知支持', NotSupported: '已知不支持',
-    Context: '上下文上限', SaveModels: '保存阶段模型配置', NoCatalog: 'Host 未提供可选模型目录，无法保存新配置。', InspectPending: '正在核实所选模型的推理强度，完成前不能保存。', InspectFailed: '所选模型元数据核实失败，请刷新重查；未运行模型。', Locate: '定位',
+    Context: '上下文上限', SaveModels: '保存阶段模型配置', NoCatalog: '暂无可选模型。', InspectPending: '正在检查模型…', InspectFailed: '模型信息读取失败，请刷新。', Locate: '定位',
     Understand: '理解', Plan: '计划', Execute: '执行', Summarize: '总结', Verify: '验收',
+    Diagnostics: "宿主与执行环境",
+    Unverified: "尚未验证",
+    ConfirmTarget: "历史记录不代表当前授权。",
+    VersionSource: "宿主版本（运行时）",
+    HostCheck: "实际兼容性",
+    InterfaceFact: "仅检查接口可用性。",
+    sessionRead: "会话查询",
+    sessionControl: "会话控制",
+    agent: "本机 Agent 接口",
+    approval: "动作审批",
+    AvailableHere: "已检测到",
+    MissingHere: "未检测到",
+    Boundary: "工作目录校验",
+    VerifiedDirectory: "限定目录已核实",
+    UnrestrictedNetwork: "网络未限制",
+    Network: "网络访问",
+    PermissionHistory: "本地审批记录",
+    pending: "待决定",
+    approved: "已批准",
+    denied: "已拒绝",
+    Audit: "最近操作",
+    NoAudit: "当前没有可显示的脱敏记录。",
+    execution: "执行",
+    review: "验收",
+    session_action: "会话控制",
+    delivery: "投递",
+    settings: "设置变更",
+    unknown: "结果未知",
+    applied: "已生效",
+    blocked: "已阻止",
+    accepted: "已受理",
+    running: "执行中",
+    returned: "已退回",
+    supplement: "待补充",
+    stopped: "已停止",
+    confirmed: "已确认",
+    failed: "失败",
+    completed: "已完成",
+    Ref: "关联号",
+    requestRef: "请求",
+    confirmationRef: "确认",
+    executionRef: "执行",
+    receiptRef: "回执",
+    Tech: "技术详情",
+    ended: "执行已结束",
   }
   const tr = (key: string): string => { const id = `wGo${key}`; try { const value = typeof t === 'function' ? t(id) : null; if (typeof value === 'string' && value && value !== id) return value } catch {} return copy[key] || key }
   const array = (v: any): any[] => Array.isArray(v) ? v : []
@@ -183,8 +228,29 @@ export function createGoSettings(React: any, request: (path: string, body: any, 
       s.form.stages[selected].mode === 'override' && selectRoute(s.form.stages[selected].selection, (value: any) => update((form: any) => { form.stages[selected] = { mode: 'override', selection: value } })), effective(selected)) : null
     return h('section', { className: 'saw-section', 'aria-busy': !!p.busy, onKeyDown: (e: any) => { if (e.key === 'Escape' && selected) { e.preventDefault(); e.stopPropagation(); chooseStage(null) } } },
       h('header', { className: 'saw-heading' }, h('h3', { ref: heading, tabIndex: -1 }, tr(selected === 'default' ? 'Default' : selected ? stageNames[selected]! : 'ModelsTitle')), selected && button('Back', () => chooseStage(null)), button('Refresh', refresh, !!p.busy || !epoch)),
-      h('p', null, tr('ModelsIntro')), s.metadataBusy && h('p', { role: 'status' }, tr('InspectPending')), p.busy && h('p', { role: 'status' }, tr('Loading')), s.error && h('p', { role: 'alert' }, s.error), s.notice && h('p', { role: 'status' }, s.notice), mutation.view(), s.prior && h('aside', null, tr('OldEpoch'), pre(s.prior)), s.settings && h('p', null, `${tr('Version')}: ${s.settings.configVersion}`), s.settings && button('ResetForm', resetForm, disabled), !s.catalog.length && h('p', null, tr('NoCatalog')),
+      selected && h('small', { className: 'saw-meta' }, tr('ModelsIntro')), s.metadataBusy && h('p', { role: 'status' }, tr('InspectPending')), p.busy && h('p', { role: 'status' }, tr('Loading')), s.error && h('p', { role: 'alert' }, s.error), s.notice && h('p', { role: 'status' }, s.notice), mutation.view(), s.prior && h('aside', null, tr('OldEpoch'), pre(s.prior)), s.settings && h('p', null, `${tr('Version')}: ${s.settings.configVersion}`), s.settings && button('ResetForm', resetForm, disabled), !s.catalog.length && h('p', null, tr('NoCatalog')),
       !selected ? h('ul', { className: 'saw-list' }, ...['default', ...stages].map(stage => h('li', { key: stage }, button(stage === 'default' ? 'Default' : stageNames[stage]!, () => chooseStage(stage), !s.form), h('p', null, `${tr('Effective')}: ${routeSummary(stage)}`)))) : s.form && h('form', { onSubmit: (e: any) => { e.preventDefault(); return save() } }, h('p', null, tr('Unsaved')), h('fieldset', { disabled }, h('legend', null, tr(selected === 'default' ? 'Default' : stageNames[selected]!)), editor), h('button', { type: 'submit', className: 'saw-btn', disabled: !canSave }, tr('SaveModels'))))
   }
-  return { StageModels }
+  function Health({ host, permissions, audit, executionBoundary, isolation, time }: any) {
+    const facts = host?.capabilities, keys = ["sessionRead", "sessionControl", "agent", "approval"]
+    const version = host?.source === "runtime" && host.reason === "runtime_metadata" && typeof host.version === "string" && /^\d+[.]\d+[.]\d+(?:-[-.a-zA-Z0-9]+)?$/.test(host.version) ? host.version : tr("Unknown")
+    const count = (n: any) => Number.isSafeInteger(n) && n >= 0 ? n : tr("Unknown")
+    const line = (name: string, value: any) => h("p", { key: name }, tr(name), ": ", value)
+    const box = (title: string, ...body: any[]) => h("section", { className: "saw-box" }, h("h3", null, tr(title)), ...body)
+    const actions = ["approval", "execution", "review", "session_action", "delivery", "settings"]
+    const states = ["pending", "approved", "denied", "review", "returned", "supplement", "unknown", "applied", "blocked", "accepted", "running", "ended", "stopped", "confirmed", "failed", "completed"]
+    const events = array(audit?.events).filter(row => row && actions.includes(row.action) && states.includes(row.state)).slice(0, 20)
+    const refs = ["ref", "requestRef", "confirmationRef", "executionRef", "receiptRef"]
+    const verified = executionBoundary?.state === "verified-dir" && executionBoundary.requested === "verified-dir" && executionBoundary.reason === "verified" && typeof executionBoundary.receiptDigest === "string" && /^[a-f0-9]{64}$/.test(executionBoundary.receiptDigest)
+    return h(React.Fragment, null,
+      box("Diagnostics", line("VersionSource", version), line("HostCheck", tr("Unverified")),
+        ...keys.map(key => line(key, tr(facts?.[key] === true ? "AvailableHere" : facts?.[key] === false ? "MissingHere" : "Unknown"))),
+        line("Boundary", tr(verified ? "VerifiedDirectory" : "Unverified")), line("Network", tr(isolation?.networkPolicy === "unrestricted" ? "UnrestrictedNetwork" : "Unknown"))),
+      box("PermissionHistory", h("small", { className: "saw-meta" }, tr("ConfirmTarget")), ...["pending", "approved", "denied"].map(key => line(key, count(permissions?.[key])))),
+      box("Audit", !events.length ? h("p", null, tr("NoAudit")) : h("ol", { className: "saw-list" }, ...events.map((row, i) => h("li", { key: i },
+        h("strong", null, tr(row.action), " · ", tr(row.state)), h("p", null, time(row.at)),
+        ...refs.filter(k => typeof row[k] === "string" && /^[a-f0-9]{16}$/.test(row[k])).map(k => line(k === "ref" ? "Ref" : k, h("code", null, row[k])))))))
+    )
+  }
+  return { StageModels, Health }
 }

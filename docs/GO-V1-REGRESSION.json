@@ -1,0 +1,1276 @@
+{
+  "schema": "go-v1-regression-map/1",
+  "candidate": "8b0f3a7d7a3ca70055f56b4d116440ee6065d33b2b359f054fe6d704eb0b0495",
+  "scope": "Supplemental Vitest source results. Observed means only the exact named assertion ran once and passed within the stated limit. Linked is not a scenario pass; sources can be shared. Node test results are reported separately.",
+  "files": [
+    {
+      "source": "tests/boundaries.test.ts",
+      "passed": 3,
+      "total": 3,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/artifact.test.ts",
+      "passed": 3,
+      "total": 3,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/bundle.test.ts",
+      "passed": 2,
+      "total": 2,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/channel.test.ts",
+      "passed": 3,
+      "total": 3,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/composer-state.test.ts",
+      "passed": 7,
+      "total": 7,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/delivery-confirmation.test.ts",
+      "passed": 40,
+      "total": 40,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/desk-model.test.ts",
+      "passed": 46,
+      "total": 46,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/detail-readability.test.ts",
+      "passed": 84,
+      "total": 84,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/go-decisions.test.ts",
+      "passed": 78,
+      "total": 78,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/go-projects.test.ts",
+      "passed": 37,
+      "total": 37,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/go-settings.test.ts",
+      "passed": 21,
+      "total": 21,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/go-shell-flows.test.ts",
+      "passed": 8,
+      "total": 8,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/image-draft.test.ts",
+      "passed": 16,
+      "total": 16,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/pages.test.ts",
+      "passed": 18,
+      "total": 18,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/primary-navigation.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/scope-management.test.ts",
+      "passed": 36,
+      "total": 36,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/session-action.test.ts",
+      "passed": 90,
+      "total": 90,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/session-work.test.ts",
+      "passed": 8,
+      "total": 8,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/ticket-review.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/client/workspace-layout.test.ts",
+      "passed": 9,
+      "total": 9,
+      "status": "pass"
+    },
+    {
+      "source": "tests/closeout/concurrency.test.ts",
+      "passed": 3,
+      "total": 3,
+      "status": "pass"
+    },
+    {
+      "source": "tests/closeout/faults.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/closeout/injection.test.ts",
+      "passed": 6,
+      "total": 6,
+      "status": "pass"
+    },
+    {
+      "source": "tests/config.test.ts",
+      "passed": 5,
+      "total": 5,
+      "status": "pass"
+    },
+    {
+      "source": "tests/domain/domain.test.ts",
+      "passed": 13,
+      "total": 13,
+      "status": "pass"
+    },
+    {
+      "source": "tests/domain/immutable.test.ts",
+      "passed": 2,
+      "total": 2,
+      "status": "pass"
+    },
+    {
+      "source": "tests/engine/brief-report.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/engine/crash-recovery.test.ts",
+      "passed": 1,
+      "total": 1,
+      "status": "pass"
+    },
+    {
+      "source": "tests/engine/dispatch.test.ts",
+      "passed": 8,
+      "total": 8,
+      "status": "pass"
+    },
+    {
+      "source": "tests/engine/p3-engine.test.ts",
+      "passed": 11,
+      "total": 11,
+      "status": "pass"
+    },
+    {
+      "source": "tests/engine/watchdog.test.ts",
+      "passed": 7,
+      "total": 7,
+      "status": "pass"
+    },
+    {
+      "source": "tests/isolation/boundary.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/isolation/seatbelt.test.ts",
+      "passed": 5,
+      "total": 5,
+      "status": "pass"
+    },
+    {
+      "source": "tests/isolation/shell.test.ts",
+      "passed": 8,
+      "total": 8,
+      "status": "pass"
+    },
+    {
+      "source": "tests/isolation/workcopy.test.ts",
+      "passed": 5,
+      "total": 5,
+      "status": "pass"
+    },
+    {
+      "source": "tests/panel/closeout.test.ts",
+      "passed": 5,
+      "total": 5,
+      "status": "pass"
+    },
+    {
+      "source": "tests/panel/delivery.test.ts",
+      "passed": 18,
+      "total": 18,
+      "status": "pass"
+    },
+    {
+      "source": "tests/panel/go-slices.test.ts",
+      "passed": 3,
+      "total": 3,
+      "status": "pass"
+    },
+    {
+      "source": "tests/panel/kanban.test.ts",
+      "passed": 14,
+      "total": 14,
+      "status": "pass"
+    },
+    {
+      "source": "tests/panel/routes.test.ts",
+      "passed": 14,
+      "total": 14,
+      "status": "pass"
+    },
+    {
+      "source": "tests/panel/session-work.test.ts",
+      "passed": 9,
+      "total": 9,
+      "status": "pass"
+    },
+    {
+      "source": "tests/plugin.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/runtime-integration.test.ts",
+      "passed": 14,
+      "total": 14,
+      "status": "pass"
+    },
+    {
+      "source": "tests/runtime-recovery.test.ts",
+      "passed": 7,
+      "total": 7,
+      "status": "pass"
+    },
+    {
+      "source": "tests/runtime-safety.test.ts",
+      "passed": 6,
+      "total": 6,
+      "status": "pass"
+    },
+    {
+      "source": "tests/runtime.test.ts",
+      "passed": 2,
+      "total": 2,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sessions/main.test.ts",
+      "passed": 2,
+      "total": 2,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sessions/watchdog.test.ts",
+      "passed": 3,
+      "total": 3,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sessions/worker.test.ts",
+      "passed": 2,
+      "total": 2,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sources/session-action-target.test.ts",
+      "passed": 16,
+      "total": 16,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sources/session-locate.test.ts",
+      "passed": 10,
+      "total": 10,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sources/session-progress.test.ts",
+      "passed": 21,
+      "total": 21,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sources/session-scope.test.ts",
+      "passed": 20,
+      "total": 20,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sources/session-work.test.ts",
+      "passed": 11,
+      "total": 11,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sources/session.test.ts",
+      "passed": 6,
+      "total": 6,
+      "status": "pass"
+    },
+    {
+      "source": "tests/sources/sources.test.ts",
+      "passed": 3,
+      "total": 3,
+      "status": "pass"
+    },
+    {
+      "source": "tests/store/closeout-security.test.ts",
+      "passed": 11,
+      "total": 11,
+      "status": "pass"
+    },
+    {
+      "source": "tests/store/hardening.test.ts",
+      "passed": 9,
+      "total": 9,
+      "status": "pass"
+    },
+    {
+      "source": "tests/store/store.test.ts",
+      "passed": 6,
+      "total": 6,
+      "status": "pass"
+    },
+    {
+      "source": "tests/tools/go-bash.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/tools/tools.test.ts",
+      "passed": 4,
+      "total": 4,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/admission.test.ts",
+      "passed": 21,
+      "total": 21,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/adversarial.test.ts",
+      "passed": 30,
+      "total": 30,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/briefing.test.ts",
+      "passed": 9,
+      "total": 9,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/commands.test.ts",
+      "passed": 28,
+      "total": 28,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/config-mutations.test.ts",
+      "passed": 28,
+      "total": 28,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/conversation.test.ts",
+      "passed": 25,
+      "total": 25,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/deliveries.test.ts",
+      "passed": 51,
+      "total": 51,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/image-bytes.test.ts",
+      "passed": 11,
+      "total": 11,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/images.test.ts",
+      "passed": 53,
+      "total": 53,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/local-outputs.test.ts",
+      "passed": 6,
+      "total": 6,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/runtime.test.ts",
+      "passed": 102,
+      "total": 102,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/scope-preferences.test.ts",
+      "passed": 40,
+      "total": 40,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/session-action-close.test.ts",
+      "passed": 58,
+      "total": 58,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/session-actions.test.ts",
+      "passed": 89,
+      "total": 89,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/session-decisions.test.ts",
+      "passed": 150,
+      "total": 150,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/stage-call.test.ts",
+      "passed": 12,
+      "total": 12,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/stage-locate.test.ts",
+      "passed": 7,
+      "total": 7,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/stage-models.test.ts",
+      "passed": 46,
+      "total": 46,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/work-item-views.test.ts",
+      "passed": 5,
+      "total": 5,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/work-items-runtime.test.ts",
+      "passed": 8,
+      "total": 8,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/work-items.test.ts",
+      "passed": 7,
+      "total": 7,
+      "status": "pass"
+    },
+    {
+      "source": "tests/workspace/worker-isolation.test.ts",
+      "passed": 11,
+      "total": 11,
+      "status": "pass"
+    }
+  ],
+  "rows": [
+    {
+      "id": "G0-01",
+      "title": "总控对话（已评审）",
+      "status": "linked",
+      "executed": [
+        "tests/client/go-shell-flows.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/go-shell-flows.test.ts",
+        "title": "starts in coordinator chat, with only Decisions open and a navigation-only rail",
+        "limit": "默认总控聊天，侧栏只导航",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-02",
+      "title": "统一工作项",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/work-items-runtime.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/work-items-runtime.test.ts",
+        "title": "registers only after explicit confirmation through the runtime seam",
+        "limit": "只有显式确认才登记",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-03",
+      "title": "理解意图与定位目标",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/stage-locate.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/stage-locate.test.ts",
+        "title": "parses \"问某事进展\" into a progress intent and falls back to the existing factRevision evidence",
+        "limit": "进度问题识别为查询并回到已有证据",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-04",
+      "title": "单一草稿",
+      "status": "linked",
+      "executed": [
+        "tests/client/composer-state.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/composer-state.test.ts",
+        "title": "preserves the exact pending recovery payload and task target rather than converting it to a new plan",
+        "limit": "恢复待核原载荷和目标，不改成新计划",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-05",
+      "title": "动作预览与确认",
+      "status": "linked",
+      "executed": [
+        "tests/client/delivery-confirmation.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/delivery-confirmation.test.ts",
+        "title": "prepares exactly one bound payload and shows the confirmation card with confirm and cancel buttons",
+        "limit": "预览绑定一次准备请求",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-06",
+      "title": "回执时间线",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/client/delivery-confirmation.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not treat a non-durable Host flush as acceptance, then reconciles the committed message from evidence",
+        "limit": "不把未落盘结果误报为接收",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-07",
+      "title": "重启恢复",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/deliveries.test.ts",
+        "tests/workspace/work-items.test.ts",
+        "tests/workspace/work-items-runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/deliveries.test.ts",
+        "title": "retains dispatch_unknown across restart without retrying an execution",
+        "limit": "重启保留未知且不重发",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-08",
+      "title": "三栏工作台",
+      "status": "linked",
+      "executed": [
+        "tests/client/workspace-layout.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/workspace-layout.test.ts",
+        "title": "uses a left menu, main topbar, separate rail and visible safety disclosures",
+        "limit": "布局与安全提示的代码约束",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-09",
+      "title": "项目视图",
+      "status": "linked",
+      "executed": [
+        "tests/client/go-projects.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/sources/session-work.test.ts",
+        "tests/panel/session-work.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "retains project identity across renames and refreshes facts only under the matching catalog revision",
+        "limit": "重命名后关联身份不变",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-10",
+      "title": "任务列表",
+      "status": "linked",
+      "executed": [
+        "tests/client/go-projects.test.ts",
+        "tests/client/desk-model.test.ts",
+        "tests/workspace/work-item-views.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "searches confirmed objectives and opens evidence without dispatching or navigating on a stale result",
+        "limit": "查已确认目标且不会顺便执行",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-11",
+      "title": "全局搜索",
+      "status": "linked",
+      "executed": [
+        "tests/client/go-projects.test.ts",
+        "tests/workspace/work-item-views.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/sources/session-work.test.ts",
+        "tests/panel/session-work.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "searches separate DSH project and session groups with authoritative IDs, retaining the draft and fencing stale clicks",
+        "limit": "项目与会话独立搜索并保留草稿",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-12",
+      "title": "任务详情",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/work-item-views.test.ts",
+        "tests/client/detail-readability.test.ts",
+        "tests/client/go-projects.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/work-item-views.test.ts",
+        "title": "lists only exact owner-scoped consumed admission lineage and derives terminal state from Ticket",
+        "limit": "只显示本人授权的真实登记链及源状态",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-13",
+      "title": "待我决定",
+      "status": "linked",
+      "executed": [
+        "tests/client/go-shell-flows.test.ts",
+        "tests/client/go-decisions.test.ts",
+        "tests/client/ticket-review.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/go-shell-flows.test.ts",
+        "title": "revalidates exact project, scope and fact before opening target questions without retargeting drafts",
+        "limit": "待答操作先重查项目、范围与最新事实",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-14",
+      "title": "产物归集",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/local-outputs.test.ts",
+        "tests/client/artifact.test.ts",
+        "tests/workspace/work-item-views.test.ts",
+        "tests/workspace/worker-isolation.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/client/go-projects.test.ts",
+        "tests/workspace/image-bytes.test.ts",
+        "tests/workspace/images.test.ts",
+        "tests/client/pages.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/local-outputs.test.ts",
+        "title": "accepts only declared regular files, revokes on same-content replacement and never falls back to the report path",
+        "limit": "只登记声明的文件，替换后撤销",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-15",
+      "title": "查看产物与追溯来源",
+      "status": "linked",
+      "executed": [
+        "tests/client/go-projects.test.ts",
+        "tests/client/artifact.test.ts",
+        "tests/workspace/local-outputs.test.ts",
+        "tests/workspace/worker-isolation.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/workspace/image-bytes.test.ts",
+        "tests/workspace/images.test.ts",
+        "tests/client/pages.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "clears artifacts on collapse, scope change and failed PNG decode without losing the source ticket",
+        "limit": "关闭、撤权、图片解码失败清理，保留来源",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G0-16",
+      "title": "窄窗与键盘操作",
+      "status": "linked",
+      "executed": [
+        "tests/client/workspace-layout.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/workspace-layout.test.ts",
+        "title": "uses an ordinary main-region work detail while preserving transient review isolation and focus return",
+        "limit": "布局与焦点归还的代码约束，非真人键盘测试",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-01",
+      "title": "发现已有会话",
+      "status": "linked",
+      "executed": [
+        "tests/sources/session-work.test.ts",
+        "tests/sources/session.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/sources/session-work.test.ts",
+        "title": "searches project and session identities with revision-bound windows, no private, excluded or internal data",
+        "limit": "检索按版本和稳定 ID 分页",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-02",
+      "title": "管理范围",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/scope-preferences.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/scope-preferences.test.ts",
+        "title": "copies arrays at both boundaries so caller mutation cannot silently change durable exclusions or version",
+        "limit": "排除集防止调用方修改，不等于真实恢复",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-03",
+      "title": "继续会话",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not accept a matching message ID from another session on continue or on original-ID reconciliation",
+        "limit": "继续操作拒绝错会话快照",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-04",
+      "title": "补充信息",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/panel/delivery.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not accept a matching message ID from another session on supplement or on original-ID reconciliation",
+        "limit": "补充操作拒绝错会话快照",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-05",
+      "title": "纠偏",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not accept a matching message ID from another session on steer or on original-ID reconciliation",
+        "limit": "纠偏拒绝错会话快照",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-06",
+      "title": "附图投递",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/images.test.ts",
+        "tests/panel/delivery.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not inject confirmed images or upload another after model-switch during Host storage",
+        "limit": "上传中模型改变，阻止进一步上传和发送",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-07",
+      "title": "唤醒未运行的会话",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "wakes a cold target once, then rechecks the woken current model and delivers the image blocks",
+        "limit": "仅唤醒一次并检查目标模型",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-08",
+      "title": "停止会话",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not cancel when pre-cancel identity or membership changes: revoked",
+        "limit": "停止前若撤权则不调用取消",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-09",
+      "title": "执行前复核",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/adversarial.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not dispatch through a foreign session handle in the right Agent slot",
+        "limit": "实例与会话不一致不能投递",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-10",
+      "title": "查看投递结果",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/client/delivery-confirmation.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not treat a non-durable Host flush as acceptance, then reconciles the committed message from evidence",
+        "limit": "区分状态未知、已接收、尚无完成证明",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-11",
+      "title": "核对未知请求",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/deliveries.test.ts",
+        "tests/panel/delivery.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/workspace/deliveries.test.ts",
+        "title": "keeps an unresolved Host call as dispatch_unknown, never resends and stays unknown across a real SQLite reopen",
+        "limit": "未知跨重启只核对原请求，不重发",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-12",
+      "title": "打开原始会话",
+      "status": "linked",
+      "executed": [
+        "tests/client/session-work.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/session-work.test.ts",
+        "title": "distinguishes same-title included sessions in source management without turning identities into headlines",
+        "limit": "仅同名会话身份消歧，不证明能跳回正确原会话",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G1-13",
+      "title": "回答会话问题",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/session-decisions.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/session-decisions.test.ts",
+        "title": "reconciles a settled answer after its own settlement changes the question snapshot, using only exact scope and evidence",
+        "limit": "答复导致事实变化后按原问题核对",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-01",
+      "title": "生成任务计划",
+      "status": "linked",
+      "executed": [
+        "tests/engine/brief-report.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/engine/brief-report.test.ts",
+        "title": "generates and validates all TicketBrief fields",
+        "limit": "仅证明既有简报结构，未证明多步计划、预期产物和风险齐全",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-02",
+      "title": "确认任务计划",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/admission.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "makes stale-tab plans and expired confirmations fail closed without admitting a different plan",
+        "limit": "拒绝旧页面计划和失效确认",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-03",
+      "title": "本机受限执行",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/worker-isolation.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/worker-isolation.test.ts",
+        "title": "confines go_bash, denies ended Assignment tools, and requires owner review after report_result",
+        "limit": "受管工作副本拒绝越界和终止派工工具使用",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-04",
+      "title": "结构化报告",
+      "status": "linked",
+      "executed": [
+        "tests/engine/brief-report.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/engine/brief-report.test.ts",
+        "title": "requires every report field and maps acceptance ids exactly",
+        "limit": "报告字段必填且验收编号逐一对应",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-05",
+      "title": "用户验收",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/client/ticket-review.test.ts",
+        "tests/panel/routes.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "allows only the owner to accept the exact persisted report after restart, once",
+        "limit": "重启后仅本人可接受准确版本，且只接受一次",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-06",
+      "title": "停止与恢复执行",
+      "status": "linked",
+      "executed": [
+        "tests/runtime-integration.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/runtime-integration.test.ts",
+        "title": "does not resume an active Worker while another approval is pending",
+        "limit": "有待批风险请求时不恢复，不证明成功恢复路径",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-07",
+      "title": "单 Agent 派工",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/worker-isolation.test.ts",
+        "tests/closeout/concurrency.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/workspace/worker-isolation.test.ts",
+        "title": "honors capacity and coalesces two starts for one open ticket while copies are preparing",
+        "limit": "同一任务两次启动合并",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-08",
+      "title": "显示排队和阻断原因",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/briefing.test.ts",
+        "tests/client/desk-model.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/briefing.test.ts",
+        "title": "reuses board anomalies and execution blockers without offering actions or inventing running progress",
+        "limit": "只验证简报复用堵点，不证明完整队列 UI",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-09",
+      "title": "补充正在执行的任务",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/adversarial.test.ts",
+        "tests/workspace/commands.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/adversarial.test.ts",
+        "title": "routes a B supplement and its durable disposition to B, never the older shared-thread subscription A",
+        "limit": "共享线程有多个订阅者时补充指向原任务，不串单",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-10",
+      "title": "按动作进行风险审批",
+      "status": "linked",
+      "executed": [
+        "tests/panel/routes.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/panel/routes.test.ts",
+        "title": "performs approval transition with reason, CAS and audit, then rejects replay",
+        "limit": "按动作和原因审批、写入审计并拒绝重放",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-11",
+      "title": "执行异常提醒",
+      "status": "linked",
+      "executed": [
+        "tests/engine/watchdog.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/engine/watchdog.test.ts",
+        "title": "finishes stall nudge → cancel → escalate once, including after state recovery",
+        "limit": "卡住后提醒、取消和升级，恢复后不重复",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "G2-12",
+      "title": "从会话派生新任务",
+      "status": "linked",
+      "executed": [
+        "tests/client/delivery-confirmation.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/delivery-confirmation.test.ts",
+        "title": "new-task entry from an interrupted stop copies the requirement and never sends a session recreateFrom",
+        "limit": "原会话停止后另开独立草稿；非完整来源追溯",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "GB-01",
+      "title": "模型与阶段设置",
+      "status": "linked",
+      "executed": [
+        "tests/client/go-settings.test.ts",
+        "tests/workspace/stage-models.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/client/go-settings.test.ts",
+        "title": "edits provider/model/effort and one override, sending exact CAS configuration only on save",
+        "limit": "全局配置与阶段覆盖按版本保存",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "GB-02",
+      "title": "环境与健康检查",
+      "status": "linked",
+      "executed": [
+        "tests/workspace/runtime.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/client/go-settings.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "exposes interface availability and only public DSH package metadata, never Host grant or human verification",
+        "limit": "健康项只披露公开能力，不推断授权",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "GB-03",
+      "title": "本地记录与审计",
+      "status": "linked",
+      "executed": [
+        "tests/store/hardening.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "uncovered": [],
+      "anchor": {
+        "source": "tests/store/hardening.test.ts",
+        "title": "keeps schema-versioned JSON strict and preserves hash/cost fields under redaction",
+        "limit": "检查脱敏与保留必要摘要，不代替实机审计",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "GB-04",
+      "title": "DSH 版本兼容",
+      "status": "linked",
+      "executed": [
+        "tests/plugin.test.ts",
+        "tests/workspace/worker-isolation.test.ts"
+      ],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ],
+      "anchor": {
+        "source": "tests/plugin.test.ts",
+        "title": "loads through actual Cordis with optional sibling services present=false",
+        "limit": "在依赖缺失下加载的测试，不是安装版激活",
+        "status": "observed"
+      }
+    },
+    {
+      "id": "GB-05",
+      "title": "真实场景验收",
+      "status": "not-linked",
+      "executed": [],
+      "uncovered": [
+        "scripts/release-check.test.mjs"
+      ]
+    }
+  ],
+  "startedAt": "2026-12-24T11:23:41.290Z",
+  "reportSha256": "0a0352bffdbd26bfc1086f0f987ced55c469b7869050e9b149a5a1a1882b5ffb"
+}

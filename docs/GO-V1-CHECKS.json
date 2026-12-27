@@ -1,0 +1,222 @@
+{
+  "schema": "go-v1-checks/1",
+  "candidate": {
+    "id": "8b0f3a7d7a3ca70055f56b4d116440ee6065d33b2b359f054fe6d704eb0b0495",
+    "version": "0.1.0",
+    "hostVersion": "0.3.0-rc.5"
+  },
+  "checkedAt": "2026-12-24T11:35:16Z",
+  "node": "v24.12.0",
+  "pnpm": "10.33.0",
+  "npm": "10.9.8",
+  "packFileCount": 199,
+  "scope": "Repository checks only. Digest covers sorted npm dry-run files and bytes, not an installed or activated plugin. Raw terminal diagnostics and personal paths omitted.",
+  "checks": [
+    {
+      "name": "typecheck",
+      "status": "pass",
+      "exitCode": 0,
+      "command": "pnpm -s typecheck",
+      "summary": []
+    },
+    {
+      "name": "build",
+      "status": "pass",
+      "exitCode": 0,
+      "command": "pnpm -s build",
+      "summary": []
+    },
+    {
+      "name": "test",
+      "status": "pass",
+      "exitCode": 0,
+      "command": "pnpm -s test",
+      "summary": [
+        "Test Files  83 passed (83)",
+        "Tests  1624 passed (1624)",
+        "ℹ tests 18",
+        "ℹ pass 18",
+        "ℹ fail 0"
+      ]
+    },
+    {
+      "name": "pack",
+      "status": "pass",
+      "exitCode": 0,
+      "command": "npm pack --dry-run --json --ignore-scripts",
+      "summary": []
+    }
+  ],
+  "entryPreflight": {
+    "host": "0.3.0-rc.5",
+    "engine": ">=0.2.2-rc.3 <0.3.0",
+    "node": "v24.22.3",
+    "compatible": true,
+    "exports": [
+      "Config",
+      "inject",
+      "apply"
+    ],
+    "inject": [
+      "tools",
+      "agentPresets",
+      "connection",
+      "agents",
+      "subagents",
+      "sessionQuery",
+      "sessions",
+      "llm",
+      "sessionProjections",
+      "remoteAccess",
+      "workspaceRegistry"
+    ],
+    "apply": "function",
+    "context": "Installed Desktop executable in Node mode: installed compatibility evaluator and require of the newly built host entry. No apply(), session, provider, Host action, visual or human approval.",
+    "realHostReceipt": false
+  },
+  "acceptance": {
+    "status": "blocked",
+    "humanVisual": false,
+    "hostCompatibility": false,
+    "passed": 0,
+    "total": 46
+  },
+  "artifactVerification": {
+    "context": "Temporary SQLite, managed working copy and fake Host agent, not a live provider or human receipt",
+    "coverage": [
+      "tests/workspace/local-outputs.test.ts",
+      "tests/workspace/worker-isolation.test.ts",
+      "tests/panel/routes.test.ts",
+      "tests/client/go-projects.test.ts"
+    ],
+    "verified": [
+      "Only an owner-requested explicit output reference opens a read-only preview",
+      "Report admission and exact ended assignment required",
+      "Stale workspace, wrong work item and revoked subscription rejected",
+      "Symlink, hardlink, stale copy, altered file and unauthorized write scope refused"
+    ]
+  },
+  "diagnostics": {
+    "scope": "Owner-only route and serialized client, local test database. Not runtime clearance or visual acceptance.",
+    "sources": [
+      "tests/client/go-settings.test.ts",
+      "tests/panel/routes.test.ts",
+      "tests/runtime.test.ts",
+      "tests/workspace/runtime.test.ts"
+    ],
+    "verified": [
+      "Host capability detection is separate from version receipt and permissions.",
+      "Local grant history is a count, not a runtime grant.",
+      "Correlated hashes replace raw receipt and session IDs in the owner ledger.",
+      "Unknown events and unexpected fields are not shown as proof."
+    ]
+  },
+  "regressionMap": {
+    "ref": "docs/GO-V1-REGRESSION.json",
+    "vitestFiles": 83,
+    "vitestTests": 1624,
+    "linked": 45,
+    "notLinked": [
+      "GB-05"
+    ],
+    "nodeTests": 18,
+    "realAcceptance": false,
+    "observedAnchors": 45,
+    "reportSha256": "0a0352bffdbd26bfc1086f0f987ced55c469b7869050e9b149a5a1a1882b5ffb",
+    "limits": "One exact passing example per linked requirement; no requirement or real run is accepted by this index."
+  },
+  "sessionStop": {
+    "source": "tests/workspace/runtime.test.ts",
+    "scenario": "does not infer a stop",
+    "before": "3 failing cases on missing list, substituted session and interrupt followed by a new turn",
+    "after": "3 passing cases with a single cancel, no resume and no second dispatch; runtime suite 91 passed",
+    "scope": "Isolated Host fixture only; no live stop action."
+  },
+  "directorySearch": {
+    "scope": "G0-09, G0-11: local source, panel, runtime and serialized client harness; not a live user receipt.",
+    "sources": [
+      "tests/sources/session-work.test.ts",
+      "tests/panel/session-work.test.ts",
+      "tests/client/go-projects.test.ts",
+      "tests/workspace/runtime.test.ts"
+    ],
+    "verified": [
+      "Bounded current-host project and session matches; user-visible structured objectives only.",
+      "Duplicate title navigation by stable ID, including links past page one.",
+      "Inactive views and late or excluded replies discarded, authorization checked after reads.",
+      "Search causes no post, DSH activation, or model call in fixture checks."
+    ],
+    "focusedSuites": 6,
+    "focusedTests": 173
+  },
+  "outputValidation": {
+    "scope": "G0-14 and G0-15. Local managed fixture, panel HTTP and serialized UI component rendering only. No installed session or owner approval.",
+    "sources": [
+      "tests/workspace/local-outputs.test.ts",
+      "tests/workspace/image-bytes.test.ts",
+      "tests/workspace/images.test.ts",
+      "tests/workspace/worker-isolation.test.ts",
+      "tests/panel/routes.test.ts",
+      "tests/client/go-projects.test.ts",
+      "tests/client/pages.test.ts"
+    ],
+    "before": "Checksum-broken PNG accepted for registration; corrupt port image or mismatched size returned 200.",
+    "after": "Corrupt raster evidence rejected at registration and HTTP. Bounded owner copy revalidated on open. Late data dropped after collapse or scope change. Decode failure leaves source navigation.",
+    "focusedSuites": 7,
+    "focusedTests": 150
+  },
+  "priorIsolation": {
+    "kind": "readonly-previous-receipt",
+    "recordedAt": "2026-12-01T13:30:50.829Z",
+    "sourceCount": 18,
+    "network": "unrestricted",
+    "check": {
+      "ok": true
+    },
+    "freshRun": false,
+    "realAgent": false,
+    "source": "probes/worker-isolation/result.json",
+    "meaning": "Previously recorded 18 checks: validated against this OS, runner and current template. This was not a rerun and does not establish the candidate dispatch or any network isolation."
+  },
+  "sessionControl": {
+    "scope": "G1-03/04/05/06/08/09/10/11. Real SQLite with fake Host only. No chargeable execution, real control or human evidence.",
+    "focusedSuites": 7,
+    "focusedTests": 286,
+    "source": "tests/workspace/runtime.test.ts",
+    "verification": [
+      "Without the fixes: ineligible cross-session evidence accepted, cancellation called on identity loss, image delivery accepted after revocation or route drift.",
+      "Target session and message ID must both match on readback and reconciliation. A later matching snapshot resolves the original ID without a second send.",
+      "Stop is blocked before cancel if the snapshot is missing, wrong, or authorization or the confirmed Agent instance changed.",
+      "Guard each attachment write and message dispatch against route or scope drift. No automatic replay or text fallback. An already committed attachment is not rolled back."
+    ]
+  },
+  "releaseEvidenceValidation": {
+    "scope": "Local Node gate checks only. All observation fixtures are test-only, under temporary paths, never submitted as real evidence.",
+    "source": "scripts/release-check.test.mjs",
+    "contract": "scripts/verify-owner-evidence.mjs",
+    "manual": "docs/GO-V1-RECEIPTS.md",
+    "checks": [
+      "Independent request IDs for local assignment and owner acceptance, and unique confirmation IDs for confirmed control. Original-ID read-only lookup preserved.",
+      "An image receipt must specify the input SHA-256, exact target session and message, confirmed visual capability and acceptance of an image block.",
+      "A declared screenshot with valid chunk CRC and manifest hash but impossible or out-of-bound inflated scanlines is rejected.",
+      "Dates that normalize to another calendar day cannot supply missing owner evidence."
+    ],
+    "hostObserved": false,
+    "humanObserved": false
+  },
+  "releaseGate": {
+    "command": "node scripts/release-check.mjs",
+    "exitCode": 1,
+    "result": "BLOCKED",
+    "candidate": "8b0f3a7d7a3ca70055f56b4d116440ee6065d33b2b359f054fe6d704eb0b0495",
+    "observationsMissing": 46,
+    "diagnostics": 111,
+    "scenarioDiagnostics": 92,
+    "receiptDiagnostics": 19,
+    "otherDiagnostics": 0,
+    "readOnlyDesktopProbe": true,
+    "liveActivation": false,
+    "realAgent": false,
+    "humanReview": false
+  }
+}

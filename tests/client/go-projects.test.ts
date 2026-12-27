@@ -30,7 +30,7 @@ function harness(options: { props?: any; reply?: (path: string, input: any) => P
   new Script(serialized).runInContext(context)
   const factory = context.factory(React, async (path: string, input: any, signal: any) => { calls.push({ path, input: JSON.parse(JSON.stringify(input)), signal }); return reply(path, input) }, options.t || ((key: string) => key))
   props = { epoch: 'epoch-one', active: true, onNavigate: (route: any) => { navigations.push(route); props = { ...props, projectKey: undefined, sessionId: undefined, tab: undefined, ...route }; dirty = true }, onInspectTarget: (row: any, revision: string) => inspections.push({ row, revision }), ...options.props }
-  const render = (next?: any) => { if (next) props = { ...props, ...next }; cursor = 0; dirty = false; view = factory.Projects(props); while (effects.length) effects.shift()(); return view }
+  const render = (next?: any) => { if (next) props = { ...props, ...next }; cursor = 0; dirty = false; view = (props.directoryOnly ? factory.DirectorySearch : props.itemsOnly ? factory.WorkItems : factory.Projects)(props); while (effects.length) effects.shift()(); return view }
   const flush = async () => { for (let i = 0; i < 18; i++) { await Promise.resolve(); if (dirty) render() }; return view }
   const find = (label: string) => nodes(view).find(v => v.tag === 'button' && (text(v) === label || v.props['aria-label'] === label))
   const click = (label: string) => { const node = find(label); expect(node, `Missing button ${label}`).toBeDefined(); const result = !node.props.disabled ? node.props.onClick?.() : undefined; render(); return result }
@@ -46,18 +46,87 @@ const openProject = (key: string) => `进入项目 同名项目 #${key}`
 // The complete serialized runtime and real handlers execute through a small hook scheduler.
 // These are DTO/lifecycle/interaction contracts, not DOM, screenshot or visual acceptance.
 describe('serialized GO projects runtime', () => {
+  it('opens a search deep link using exact Host IDs without reading unrelated pages', async () => {
+    const h=harness({props:{projectKey:'project:one',sessionId:'session-one'}}); await h.flush()
+    expect(h.calls.map(c=>c.input)).toEqual([{action:'projects',epoch:'epoch-one',limit:20,focusProject:'project:one'},{action:'list',epoch:'epoch-one',view:'included',projectKey:'project:one',limit:20,focusSession:'session-one'}])
+    expect(h.text()).toContain('真实结构化目标'); expect(h.calls.every(c=>c.path==='session-work')).toBe(true)
+  })
+  it('searches separate DSH project and session groups with authoritative IDs, retaining the draft and fencing stale clicks', async () => {
+    const draft={text:'keep my draft'}, rows=[project('one'),project('two'),item('session-one')]
+    const h=harness({props:{directoryOnly:true,query:' 目标 ',revision,draft},reply:async()=>projects(rows,{state:'partial',scope:'current-host',defaultIncluded:true})})
+    await h.flush(); expect(h.calls.map(c=>c.input)).toEqual([{action:'search',epoch:'epoch-one',query:'目标',revision,limit:20}])
+    expect(h.text()).toContain('结果不完整'); expect(h.text()).not.toContain('真实结构化目标')
+    const links=h.nodes().filter(n=>n.tag==='button'); expect(links).toHaveLength(3)
+    links[1].props.onClick(); expect(h.navigations).toEqual([{projectKey:'project:two',tab:'work'}])
+    links[2].props.onClick(); expect(h.navigations.at(-1)).toEqual({projectKey:'project:one',sessionId:'session-one',tab:'overview'})
+    h.render({revision:nextRevision}); expect(h.text()).not.toContain('原会话'); links[0].props.onClick(); expect(h.navigations).toHaveLength(2)
+    await h.flush(); expect(h.text()).toContain('范围已变更'); expect(h.text()).not.toContain('原会话'); expect(draft.text).toBe('keep my draft')
+  })
+  it('discards late pages and allows sparse windows without promoting an excluded hit', async () => {
+    const slow=deferred(); const h=harness({props:{directoryOnly:true,revision,query:'one'},reply:async(_path,body)=>body.query==='one'?slow.promise:projects([],{scope:'current-host',defaultIncluded:true,hasMore:true,next:'page-two'})})
+    h.render({query:'two'}); await h.flush(); expect(h.calls[0].signal.aborted).toBe(true)
+    slow.resolve(projects([project()],{scope:'current-host',defaultIncluded:true})); await h.flush(); expect(h.text()).not.toContain('同名项目')
+    h.setReply(async()=>projects([project('denied',{excluded:true,name:'PRIVATE'})],{scope:'current-host',defaultIncluded:true})); await h.press('继续搜索更多会话')
+    expect(h.calls.at(-1)!.input.cursor).toBe('page-two'); expect(h.text()).not.toContain('PRIVATE'); expect(h.text()).toContain('范围已变更')
+    h.render({active:false}); await h.flush(); expect(h.text()).toBe('')
+  })
+  it('clears artifacts on collapse, scope change and failed PNG decode without losing the source ticket', async () => {
+    const ref = 'output:' + 'd'.repeat(32)
+    const task = { id: 'item-12', title: 'proof item', state: 'review', source: { kind: 'admission' }, lineage: { ticketId:'source-12' }, artifacts:[{ id:ref,kind:'managed-output',title:'proof.png' }] }
+    const pending=deferred(), back:any[]=[]
+    const h=harness({props:{itemsOnly:true,revision,onTicket:(value:any)=>back.push(value.id)},reply:async (path,input)=>path==='output-preview'?pending.promise:input.action==='detail'?task:{items:[task],total:1}})
+    await h.flush(); h.nodes().find(n=>n.tag==='button'&&text(n).includes(task.title)).props.onClick(); h.render(); await h.flush()
+    const artifact=()=>h.nodes().find(n=>n.tag==='details' && text(n).includes('proof.png'))
+    h.find('ShowEvidence').props.onClick(); await h.flush(); const open=h.calls.at(-1)!, oldButton=h.find('ShowEvidence')
+    artifact().props.onToggle({currentTarget:{open:false}}); h.render(); expect(open.signal.aborted).toBe(true)
+    pending.resolve({ref,type:'text/plain',text:'DO NOT REVEAL'}); await h.flush(); expect(h.text()).not.toContain('DO NOT REVEAL')
+    h.setReply(async()=>({ref,type:'image/png',image:'iVBORw0KGgoAAAANSUhEUg=='})); h.find('ShowEvidence').props.onClick(); await h.flush()
+    const image=h.nodes().find(n=>n.tag==='img'); expect(image.props.src).toMatch(/^data:image[/]png;base64,/)
+    image.props.onError(); h.render(); expect(h.nodes().some(n=>n.tag==='img')).toBe(false); expect(h.text()).toContain('EvidenceDenied')
+    h.find('SourceTask').props.onClick(); expect(back).toEqual(['source-12'])
+    const late=deferred(); h.setReply(async()=>late.promise); h.find('ShowEvidence').props.onClick(); await h.flush()
+    const lateRequest=h.calls.at(-1)!, count=h.calls.length; h.render({revision:nextRevision}); expect(lateRequest.signal.aborted).toBe(true)
+    oldButton.props.onClick(); late.resolve({ref,type:'text/plain',text:'OLD-APPROVAL'}); await h.flush()
+    expect(h.calls.filter(c=>c.path==='output-preview')).toHaveLength(3);expect(h.text()).not.toContain('OLD-APPROVAL'); expect(h.calls.length).toBeGreaterThanOrEqual(count)
+    expect(h.calls.every(c=>['work-item-views','output-preview'].includes(c.path))).toBe(true)
+  })
+  it('searches confirmed objectives and opens evidence without dispatching or navigating on a stale result', async () => {
+    const task = { id: 'item-1', title: '验收首页改版', state: 'review', objective: '验收首页改版', acceptance: { criteria: ['按钮可见'] }, source: { kind: 'admission' }, lineage: { ticketId: 'ticket-1' }, report: { done: ['修正颜色'], acceptance: [{id:'a', result:'passed', evidence:'首页按钮可见'}], changedPaths:['src/header.ts'], source: { assignmentId: 'source-receipt' } }, artifacts: [{ title: '验收证据', source: 'source-report', path: '/untrusted' }] }
+    const ref = 'output:' + 'b'.repeat(32)
+    const output = { id: ref, kind: 'managed-output', title: 'proof.txt', source: { assignmentId: 'assignment-1' } }
+    task.artifacts.push(output as any)
+    const calls: any[] = []
+    const h = harness({ props: { itemsOnly: true, query: '首页', onTicket: (key: any) => calls.push(key) }, reply: async (_path, body) => _path === 'output-preview' ? { ref, type: 'text/plain', text: 'plain-confirmation' } : body.action === 'detail' ? task : { items: [task], total: 1 } })
+    await h.flush()
+    expect(h.calls[0].input).toEqual({ epoch: 'epoch-one', action: 'search', q: '首页', limit: 12 })
+    await h.nodes().find(node => node.tag === 'button' && text(node).includes(task.title)).props.onClick()
+    h.render(); await h.flush()
+    expect(h.text()).toContain('按钮可见'); expect(h.text()).toContain('验收证据'); expect(h.text()).not.toContain('/untrusted')
+    expect(h.text()).toContain('source-receipt')
+    expect(h.text()).toContain('首页按钮可见')
+    expect(h.nodes().filter(n=>n.tag==='a')).toHaveLength(0)
+    expect(h.calls.some(x => x.path === 'output-preview')).toBe(false)
+    h.find('ShowEvidence').props.onClick(); await h.flush()
+    expect(h.calls.at(-1)).toMatchObject({ path: 'output-preview', input: { id: task.id, epoch: 'epoch-one', ref } })
+    expect(h.text()).toContain('plain-confirmation')
+    h.find('HideEvidence').props.onClick(); h.render(); expect(h.text()).not.toContain('plain-confirmation')
+    const open = h.find('SourceTask')
+    open.props.onClick(); expect(calls).toEqual([{ id: 'ticket-1' }])
+    h.render({ active: false }); open.props.onClick(); expect(calls).toHaveLength(1); expect(h.text()).toBe('')
+    expect(h.calls.map(x=>[x.path,x.input.action])).toEqual([['work-item-views','search'],['work-item-views','detail'],['output-preview',undefined]])
+  })
   it('has no imports or module helpers and only issues the bounded read-only projects request', async () => {
     expect(ast.statements.some(ts.isImportDeclaration)).toBe(false)
     const h = harness(); await h.flush()
     expect(h.calls.map(v => [v.path, v.input])).toEqual([['session-work', { action: 'projects', epoch: 'epoch-one', limit: 20 }]])
-    expect(h.text()).toContain('项目索引：已加载 / 总数: 1 / 1')
+    expect(h.text()).toContain('已加载项目: 1 / 1')
     expect(h.text()).toContain('纳入会话 / 全部会话: 1 / 1')
     expect(h.text()).not.toMatch(/1 件事项|1 项事项/)
     expect(h.nodes().some(v => v.props.dangerouslySetInnerHTML)).toBe(false)
   })
   it('prefers injected translations and falls back locally for missing or throwing keys', async () => {
-    const h = harness({ t: key => { if (key === 'wProjects') return 'Projects'; if (key === 'wProjectsIntro') throw new Error('missing'); return key } }); await h.flush()
-    expect(h.text()).toContain('Projects'); expect(h.text()).toContain('浏览不改变对话草稿')
+    const h = harness({ t: key => { if (key === 'wProjects') return 'Projects'; if (key === 'wProjectsCatalogCount') throw new Error('missing'); return key } }); await h.flush()
+    expect(h.text()).toContain('Projects'); expect(h.text()).toContain('已加载项目: 1 / 1'); expect(h.text()).not.toContain('浏览不改变对话草稿')
   })
   it('paginates the project index in pages of 20 and filters excluded metadata only', async () => {
     const first = Array.from({ length: 20 }, (_, i) => project(`project-${i}`, { excluded: i === 0 }))
@@ -86,32 +155,32 @@ describe('serialized GO projects runtime', () => {
   it('loads only included sessions, pages observations without treating session count as work total', async () => {
     const first = Array.from({ length: 20 }, (_, i) => item(`session-${i}`, i === 0 ? { objective: undefined } : {}))
     const h = harness({ props: { projectKey: 'project:one' }, reply: async (_path, input) => input.action === 'projects' ? projects([project('one', { sessionTotal: 21, includedTotal: 21 })]) : page(input.cursor ? [item('last')] : first, { total: 21, hasMore: !input.cursor, ...(input.cursor ? {} : { next: 'sessions_page_two' }) }) }); await h.flush()
-    expect(h.text()).toContain('已加载结构化目标观察: 19'); expect(h.text()).toContain('会话数量不是事项总数')
+    expect(h.text()).toContain('工作目标: 19'); expect(h.text()).not.toContain('会话数量不是事项总数')
     await h.press(moreSessions)
     expect(h.calls.at(-1)?.input).toEqual({ action: 'list', epoch: 'epoch-one', view: 'included', projectKey: 'project:one', limit: 20, cursor: 'sessions_page_two' })
-    expect(h.text()).toContain('已加载结构化目标观察: 20'); expect(h.text()).toContain('21 / 21')
+    expect(h.text()).toContain('工作目标: 20'); expect(h.text()).toContain('21 / 21')
     const row = h.nodes().find(v => v.props.className === 'saw-work-row'); row.props.onClick(); h.render(); await h.flush()
     expect(h.navigations.at(-1)).toEqual({ projectKey: 'project:one', sessionId: 'session-1', tab: 'overview' })
   })
   it('keeps a separate actual-session view without inventing an objective or a duplicate entity', async () => {
     const h = harness({ props: { projectKey: 'project:one' }, reply: async (_path, input) => input.action === 'projects' ? projects() : page([item('session-one', { objective: undefined, evidence: 'missing' })]) }); await h.flush()
-    expect(h.text()).toContain('不等于项目没有工作'); expect(h.nodes().filter(v => v.props.className === 'saw-work-row')).toHaveLength(0)
-    await h.press('关联会话'); expect(h.text()).toContain('这里只列实际的原会话上下文')
+    expect(h.text()).toContain('暂无工作目标，可查看关联会话。'); expect(h.nodes().filter(v => v.props.className === 'saw-work-row')).toHaveLength(0)
+    await h.press('关联会话'); expect(h.text()).not.toContain('这里只列实际的原会话上下文')
     expect(h.nodes().filter(v => v.props.className === 'saw-work-row')).toHaveLength(1)
-    await h.press('查看当前工作观察'); expect(h.text()).toContain('不能据标题创造事项')
+    await h.press('查看当前工作观察'); expect(h.text()).toContain('此会话暂无工作目标。')
   })
   it('shows observed done/progress/next/blocker/question facts with an explicit approval coverage gap and no timeline', async () => {
     const h = harness({ props: { projectKey: 'project:one', sessionId: 'session-one', tab: 'progress' } }); await h.flush()
-    for (const value of ['已复现', '正在修复', '回归测试', '等待外部环境', '是否兼容旧接口？', '审批覆盖缺口', '没有可信事件时间线']) expect(h.text()).toContain(value)
+    for (const value of ['已复现', '正在修复', '回归测试', '等待外部环境', '是否兼容旧接口？', '操作审批请回原会话查看。', '仅显示当前进度。']) expect(h.text()).toContain(value)
     expect(h.nodes().some(v => /timeline/.test(v.props.className || ''))).toBe(false)
-    await h.press('关联'); expect(h.text()).toContain('没有可信来源关联'); expect(h.text()).toContain('原会话')
+    await h.press('关联'); expect(h.text()).toContain('所属项目'); expect(h.text()).toContain('原会话')
     expect(h.calls.map(v => v.input.action)).toEqual(['projects', 'list'])
   })
   it('never presents goal complete, completed steps or idle as verified acceptance', async () => {
     const h = harness({ props: { projectKey: 'project:one', sessionId: 'session-one', tab: 'results' }, reply: async (_path, input) => input.action === 'projects' ? projects() : page([item('session-one', { goalPhase: 'complete', result: { state: 'goal-complete', summary: '目标完成声明', acceptanceVerified: false } })]) }); await h.flush()
-    expect(h.text()).toContain('目标自报完成（未验收）'); expect(h.text()).toContain('acceptanceVerified: false'); expect(h.text()).toContain('不是验收通过')
+    expect(h.text()).toContain('目标自报完成（未验收）'); expect(h.text()).toContain('结果尚未验收。'); expect(h.text()).not.toContain('acceptanceVerified:')
     expect(h.text()).not.toContain('已验证通过')
-    await h.press('概览'); expect(h.text()).toContain('空闲（不等于完成）')
+    await h.press('概览'); expect(h.text()).toContain('会话运行状态: 空闲'); expect(h.text()).not.toContain('已验证通过')
   })
   it('fails closed on a forged verified result and does not expose its body', async () => {
     const h = harness({ props: { projectKey: 'project:one', sessionId: 'session-one', tab: 'results' }, reply: async (_path, input) => input.action === 'projects' ? projects() : page([item('session-one', { result: { state: 'goal-complete', summary: 'FORGED', acceptanceVerified: true } })]) }); await h.flush()
@@ -245,7 +314,7 @@ describe('GO projects with the real SessionWorkSource DTO contract', () => {
     await h.flush()
     expect(h.text()).toContain('不在已加载索引'); expect(reads).toEqual([])
     await h.press(moreProjects)
-    expect(reads).toEqual(['s-9']); expect(h.text()).toContain('目标自报完成（未验收）'); expect(h.text()).toContain('acceptanceVerified: false')
+    expect(reads).toEqual(['s-9']); expect(h.text()).toContain('目标自报完成（未验收）'); expect(h.text()).toContain('结果尚未验收。')
     expect(h.calls.at(-1)?.input.projectKey).toBe('project:actual-9')
     h.render({ projectKey: 'project:actual-0', sessionId: undefined, tab: 'work' }); await h.flush()
     expect(h.text()).toContain('不读取或展示工作正文'); expect(reads).toEqual(['s-9'])

@@ -17,6 +17,8 @@ describe('P2 role guard', () => {
     expect(roleForPreset(undefined)).toBeUndefined()
     expect(guardToolCall({ composedPreset: undefined, toolName: 'bash', roleTools })).toBeUndefined()
     expect(guardToolCall({ composedPreset: 'dsh-superagent-router', toolName: 'bash', roleTools })?.info.code).toBe('SA_ROLE_TOOL_DENIED')
+    expect(guardToolCall({ composedPreset: 'dsh-superagent-router', toolName: 'session_read', roleTools })).toBeUndefined()
+    expect(guardToolCall({ composedPreset: 'dsh-superagent-router', toolName: 'session_search', roleTools })?.info.code).toBe('SA_ROLE_TOOL_DENIED')
     expect(guardToolCall({ composedPreset: 'dsh-superagent-worker', toolName: 'channel_reply', roleTools, sessionId: 's1', ticket, assignment, binding: { assignmentId: assignment.id, ticketId: ticket.id } })?.info.code).toBe('SA_ROLE_TOOL_DENIED')
   })
   it('denies Worker unbound, stale and ended states, allows current live binding', () => {
@@ -30,11 +32,17 @@ describe('P2 role guard', () => {
 })
 
 describe('P2 tool descriptors', () => {
-  it('exposes ten Router tools, including request-bound source evidence, and rejects malformed briefs', () => {
-    expect(routerToolNames).toHaveLength(10)
+  it('exposes twelve Router tools, including session evidence, and rejects malformed briefs', () => {
+    expect(routerToolNames).toHaveLength(12)
+    expect(routerToolNames).toEqual(expect.arrayContaining(['session_work', 'session_read']))
     expect(validateRouterToolParams('task_source_context', {}).ok).toBe(true)
     expect(validateRouterToolParams('task_source_context', { itemKey: 'model-selected-item' }).ok).toBe(false)
     expect(validateRouterToolParams('ticket_status', { ticketId: 't1' }).ok).toBe(true)
+    expect(validateRouterToolParams('session_work', { query: 'progress', limit: 20 }).ok).toBe(true)
+    expect(validateRouterToolParams('session_work', { query: '  ' }).ok).toBe(false)
+    expect(validateRouterToolParams('session_read', { sessionId: 'session-1', limit: 10 }).ok).toBe(true)
+    expect(validateRouterToolParams('session_read', { sessionId: 'session-1', limit: 11 }).ok).toBe(false)
+    expect(validateRouterToolParams('session_read', { sessionId: 'session-1', limit: 0 }).ok).toBe(false)
     expect(validateRouterToolParams('ticket_status', { ticketId: '', extra: true }).ok).toBe(false)
     expect(validateRouterToolParams('ticket_create', { brief: {} }).ok).toBe(false)
   })

@@ -80,7 +80,7 @@ export const defaults = Object.freeze({
   panelPollMs: 5_000, panelPageSize: 20, backupIntervalMs: 86_400_000, backupKeep: 7,
   triggerRetentionMs: 7_776_000_000, outboundRetentionMs: 2_592_000_000, sqliteBusyTimeoutMs: 5_000, staleLockMs: 3_600_000,
   roleTools: Object.freeze({
-    router: ['read', 'glob', 'grep', 'ticket_create', 'ticket_list', 'ticket_status', 'ticket_cancel', 'ticket_resume', 'assignment_start', 'assignment_stop', 'human_ask', 'channel_reply', 'task_source_context'],
+    router: ['read', 'glob', 'grep', 'ticket_create', 'ticket_list', 'ticket_status', 'ticket_cancel', 'ticket_resume', 'assignment_start', 'assignment_stop', 'human_ask', 'channel_reply', 'task_source_context', 'session_work', 'session_read'],
     // `go_bash` is the Go-owned, secret-free, sandboxed shell. Host `bash`/`job_*` are
     // deliberately absent so a Worker cannot reach the parent sandbox root through them.
     worker: ['read', 'read_image', 'glob', 'grep', 'write', 'edit', 'go_bash', 'report_progress', 'report_result', 'request_approval', 'ask_router'],

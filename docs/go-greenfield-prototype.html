@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Go · 工作台原型</title>
+  <style>
+    :root{--bg:#f6f7f9;--panel:#fff;--line:#e2e6eb;--ink:#20262e;--muted:#78818d;--green:#43c98b;--green-dark:#167550;--soft:#e9fbf3;--amber:#fff5dc;--amber-ink:#8a641d;--shadow:0 12px 30px rgba(36,48,61,.08)}
+    *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC",sans-serif}.prototype{padding:7px 20px;border-bottom:1px solid #f0d58d;background:#fff4d8;color:#6d521d;font-size:12px}
+    .app{min-height:calc(100vh - 31px);display:grid;grid-template-columns:248px minmax(460px,1fr) 420px;background:var(--panel)}
+    .left{border-right:1px solid var(--line);background:#fbfcfd;padding:18px 12px;overflow:auto}.brand{display:flex;gap:10px;align-items:center;padding:4px 10px 20px;font-size:20px;font-weight:800}.mark{width:30px;height:30px;border-radius:9px;background:#222;color:#fff;display:grid;place-items:center}.scope{padding:8px 10px;margin-bottom:12px;border:1px solid var(--line);border-radius:9px;background:#fff;color:var(--muted)}.nav-title{margin:17px 10px 7px;color:var(--muted);font-size:11px;letter-spacing:.08em;text-transform:uppercase}.nav-btn,.project-btn,.task-btn{width:100%;border:0;background:transparent;text-align:left;border-radius:9px;padding:9px 10px;color:var(--ink);cursor:pointer}.nav-btn:hover,.nav-btn.active,.project-btn:hover,.task-btn:hover{background:var(--soft);color:var(--green-dark);font-weight:700}.count{float:right;border-radius:99px;padding:1px 6px;background:var(--soft);color:var(--green-dark);font-size:11px}.project-list,.task-list{border-top:1px solid var(--line);padding-top:5px}.project-btn{font-size:13px}.task-btn{font-size:12px;color:#4e5965}.empty{padding:22px 10px;text-align:center;color:var(--muted)}
+    .center{min-width:0;display:flex;flex-direction:column;background:#fff}.top{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 18px;border-bottom:1px solid var(--line)}.mode{display:flex;gap:6px;align-items:center;color:var(--muted)}.mode strong{color:var(--ink)}.search{border:1px solid var(--line);border-radius:8px;padding:6px 10px;color:var(--muted)}.chat-head{padding:20px 34px 14px;border-bottom:1px solid #f0f2f4}.chat-head h1{margin:0 0 4px;font-size:22px}.chat-head p{margin:0;color:var(--muted)}.messages{flex:1;overflow:auto;padding:26px 34px}.bubble{max-width:78%;padding:13px 15px;margin:0 0 16px;border-radius:14px;background:#f1f3f5}.bubble.user{margin-left:auto;background:#c9f3dc}.bubble strong{display:block;margin-bottom:5px}.assistant-card{margin:0 0 18px;padding:14px 15px;border:1px solid #b8e5cf;border-radius:13px;background:#fbfffd}.assistant-card .actions{display:flex;gap:8px;margin-top:12px}.composer{padding:14px 30px 18px;border-top:1px solid var(--line)}.composer-box{border:1px solid #cfd7df;border-radius:14px;background:#fff;padding:12px}.composer textarea{width:100%;height:58px;resize:none;border:0;outline:0;color:var(--ink)}.composer-foot{display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:12px}.btn{padding:8px 12px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);cursor:pointer}.btn:hover{border-color:var(--green)}.btn.primary{background:var(--green);border-color:var(--green);color:#fff}.btn.soft{background:var(--soft);border-color:transparent;color:var(--green-dark)}.btn.danger{background:#fff0ef;border-color:#efb9b4;color:#a54840}
+    .right{border-left:1px solid var(--line);background:#fff;display:flex;flex-direction:column;min-width:0}.right-head{padding:13px 18px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between}.assistant-badge{display:flex;align-items:center;gap:9px}.assistant-icon{width:34px;height:34px;border-radius:10px;background:#d2f6e4;color:var(--green-dark);display:grid;place-items:center;font-weight:800}.right-title{font-weight:750}.right-sub{font-size:12px;color:var(--muted)}.icon-actions{display:flex;gap:5px}.icon-actions button{border:0;background:transparent;color:var(--muted);font-size:18px;cursor:pointer}.tabs{display:flex;border-bottom:1px solid var(--line)}.tab{flex:1;padding:13px 12px;border:0;background:#fff;color:var(--muted);cursor:pointer}.tab.active{color:var(--ink);font-weight:750;border-bottom:2px solid var(--green)}.panel{padding:18px;overflow:auto}.panel h2{margin:0 0 12px;font-size:16px}.panel-section{padding:0 0 17px;margin-bottom:17px;border-bottom:1px solid var(--line)}.panel-section:last-child{border-bottom:0}.panel-row{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:10px 0}.panel-row strong{display:block}.panel-row p{margin:3px 0 0;color:var(--muted);font-size:12px}.status{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:99px;background:var(--soft);color:var(--green-dark);font-size:11px;white-space:nowrap}.status.wait{background:var(--amber);color:var(--amber-ink)}.artifact{display:flex;align-items:center;gap:9px;padding:9px 0}.artifact-icon{width:28px;height:28px;border-radius:7px;background:#edf0ff;color:#5e6cc7;display:grid;place-items:center}.env-card{padding:12px;border:1px solid var(--line);border-radius:10px;margin-bottom:9px}.env-card strong{display:block}.env-card span{font-size:12px;color:var(--muted)}.notice{display:none;position:fixed;right:22px;bottom:20px;padding:11px 14px;border-radius:9px;background:#1f332b;color:#fff;box-shadow:var(--shadow);z-index:20}
+    @media(max-width:1050px){.app{grid-template-columns:210px minmax(400px,1fr) 340px}.messages{padding:22px}.chat-head{padding-left:22px;padding-right:22px}}@media(max-width:780px){.app{grid-template-columns:62px minmax(0,1fr)}.left{padding:12px 7px}.brand span,.scope,.nav-title,.project-list,.task-list,.nav-btn span{display:none}.nav-btn{text-align:center}.right{position:fixed;right:0;top:31px;bottom:0;width:min(390px,92vw);transform:translateX(101%);transition:transform .2s;box-shadow:var(--shadow);z-index:10}.right.open{transform:translateX(0)}.mobile-open{display:inline-block!important}}@media(min-width:781px){.mobile-open{display:none!important}}
+  </style>
+</head>
+<body>
+    <div class="prototype">GREENFIELD PROTOTYPE · 三栏工作台：左侧工作范围 / 中间 Go 对话 / 右侧工作详情与执行环境</div>
+  <div class="app">
+    <aside class="left">
+      <div class="brand"><div class="mark">G</div><span>Go</span></div>
+      <div class="scope">工作范围 · Go⌄</div>
+      <button class="nav-btn active" data-nav="global">◈ <span>Go 工作台</span></button>
+      <button class="nav-btn" data-nav="new">＋ <span>新建工作</span></button>
+      <div class="nav-title">项目</div>
+      <div class="project-list"><button class="project-btn" data-project="paper">▣ <span>纸鸢 · 设计与开发</span></button><button class="project-btn" data-project="docs">▣ <span>文档整理</span></button><button class="project-btn" data-project="empty">▣ <span>未归类</span></button></div>
+      <div class="nav-title">最近任务</div>
+      <div class="task-list"><button class="task-btn" data-task="layout">排版事项 <span class="count">进行中</span></button><button class="task-btn" data-task="manual">核对纸鸢手册</button></div>
+      <div class="nav-title">管理</div>
+      <button class="nav-btn" data-nav="artifacts">▤ <span>产物空间</span></button><button class="nav-btn" data-nav="settings">⚙ <span>设置</span></button>
+    </aside>
+    <main class="center">
+      <div class="top"><div class="mode"><strong>Go</strong><span>· 已有会话工作台</span></div><div class="search">⌕ 搜索项目、任务或对话</div></div>
+      <div class="chat-head"><h1 id="chat-title">Go</h1><p id="chat-sub">继续已有会话，确认后投递工作项</p></div>
+      <div class="messages" id="messages">
+        <div class="bubble user"><strong>你</strong>继续昨天的排版事项，把标题改得更紧凑，并检查手机端。</div>
+        <div class="bubble"><strong>Go</strong>我在“纸鸢 · 设计与开发”里找到一个匹配的已有会话。你可以先看右侧的任务详情，再决定是否投递。</div>
+        <div class="assistant-card"><strong>已找到已有会话</strong><div class="muted">纸鸢 · 排版事项</div><div class="muted">动作：补充到原会话 · 图片：无 · 目标来自最近工作事实</div><div class="actions"><button class="btn" id="editTarget">修改目标</button><button class="btn primary" id="confirm">确认并投递</button></div></div>
+        <div class="bubble"><strong>提示</strong>投递状态未知时，Go 只核对同一个 requestId，不换 ID、不重发正文、不唤醒目标。</div>
+      </div>
+      <div class="composer"><div class="composer-box"><textarea id="input" placeholder="想做什么，直接告诉我……"></textarea><div class="composer-foot"><span>＋ 添加上下文 · / 使用命令和技能</span><button class="btn primary" id="send">发送 ↑</button></div></div></div>
+    </main>
+    <aside class="right" id="rightPanel">
+      <div class="right-head"><div class="assistant-badge"><div class="assistant-icon">G</div><div><div class="right-title">Go 工作台</div><div class="right-sub">当前工作项与执行环境</div></div></div><div class="icon-actions"><button title="新建工作">＋</button><button title="关闭" id="closePanel">×</button></div></div>
+      <div class="tabs"><button class="tab active" data-tab="detail">工作详情</button><button class="tab" data-tab="environment">执行环境</button></div>
+      <section class="panel" id="detailPanel">
+        <div class="panel-section"><h2>当前工作项</h2><div class="panel-row"><div><strong id="work-title">纸鸢 · 排版事项</strong><p id="work-kind">已有 DSH 会话 · 补充到原会话</p></div><span class="status">● 需确认</span></div><button class="btn soft" id="openSession">打开原始会话</button></div>
+        <div class="panel-section"><h2>工作步骤</h2><div class="panel-row"><div><strong>目标核对</strong><p>已有会话 + 最近工作事实</p></div><span class="status">完成</span></div><div class="panel-row"><div><strong>投递正文</strong><p>确认后写入同一个 requestId</p></div><span class="status wait">待确认</span></div><div class="panel-row"><div><strong>查看结果</strong><p>Host 接收、执行中或状态未知</p></div><span class="status">未开始</span></div></div>
+        <div class="panel-section"><h2>工作产物</h2><div class="artifact"><div class="artifact-icon">M</div><div><strong>投递确认摘要</strong><div class="right-sub">目标、动作、正文和图片</div></div></div><div class="artifact"><div class="artifact-icon">✓</div><div><strong>最近回执</strong><div class="right-sub">暂无新的完成证据</div></div></div></div>
+      </section>
+      <section class="panel" id="environmentPanel" style="display:none">
+        <div class="panel-section"><h2>执行环境</h2><div class="env-card"><strong>已有会话 · DSH Host</strong><span>当前可用 · 投递仍需人工确认</span></div><div class="env-card"><strong>Go 单助理</strong><span>当前工作台唯一助理 · 使用已有会话上下文</span></div><div class="env-card"><strong>状态未知策略</strong><span>同一 requestId 对账 · 不重发 · 不唤醒</span></div></div>
+        <div class="panel-section"><h2>权限与能力</h2><div class="panel-row"><div><strong>图片</strong><p>目标模型明确支持视觉时才投递</p></div><span class="status">按目标核对</span></div><div class="panel-row"><div><strong>执行权限</strong><p>能力投影不等于执行授权</p></div><span class="status wait">保守关闭</span></div></div>
+      </section>
+    </aside>
+  </div>
+  <div class="notice" id="notice"></div>
+  <script>
+    const notice = (text) => { const n=document.querySelector("#notice"); n.textContent=text; n.style.display="block"; clearTimeout(window.__notice); window.__notice=setTimeout(()=>n.style.display="none",2200); };
+    const right = document.querySelector("#rightPanel");
+    document.querySelectorAll("[data-tab]").forEach(button => button.addEventListener("click", () => { document.querySelectorAll("[data-tab]").forEach(x=>x.classList.remove("active")); button.classList.add("active"); const detail=button.dataset.tab === "detail"; document.querySelector("#detailPanel").style.display=detail?"block":"none"; document.querySelector("#environmentPanel").style.display=detail?"none":"block"; }));
+    document.querySelectorAll("[data-project]").forEach(button => button.addEventListener("click", () => { document.querySelector("#chat-title").textContent = button.dataset.project === "paper" ? "Go · 纸鸢" : button.dataset.project === "docs" ? "Go · 文档整理" : "Go · 未归类"; document.querySelector("#chat-sub").textContent="当前项目上下文、任务和产物"; notice("已切换 Go 工作上下文"); }));
+    document.querySelectorAll("[data-task]").forEach(button => button.addEventListener("click", () => { document.querySelector("#work-title").textContent=button.dataset.task === "manual" ? "纸鸢 · 核对纸鸢手册" : "纸鸢 · 排版事项"; document.querySelector("#work-kind").textContent=button.dataset.task === "manual" ? "Go 新工作项 · 等待人工处理" : "已有 DSH 会话 · 补充到原会话"; notice("已打开任务工作台"); }));
+    document.querySelector("#confirm").addEventListener("click", () => { notice("已确认；同一个 requestId 进入投递链"); document.querySelector("#work-title").textContent="纸鸢 · 排版事项 · 投递中"; });
+    document.querySelector("#editTarget").addEventListener("click", () => { document.querySelector("#input").focus(); notice("回到中间对话修改同一个工作草稿"); });
+    document.querySelector("#openSession").addEventListener("click", () => notice("原型动作：打开真实原始会话；不可访问时显示仅摘要"));
+    document.querySelector("#send").addEventListener("click", () => { const input=document.querySelector("#input"); if(!input.value.trim()){notice("先输入想推进的事情");return;} notice("已生成工作项预览，等待确认"); input.value=""; });
+    document.querySelector("#closePanel").addEventListener("click", () => { if(window.innerWidth <= 780) right.classList.remove("open"); else notice("桌面端保留右侧工作台，避免丢失上下文"); });
+    document.querySelector(".top").addEventListener("dblclick", () => { if(window.innerWidth <= 780) right.classList.add("open"); });
+  </script>
+</body>
+</html>

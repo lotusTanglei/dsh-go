@@ -49,7 +49,7 @@ describe('Host runtime wiring', () => {
     expect(accepted.code).toBe('SA_CREATED')
     await runtime.invoke('assignment_start', { ticketId: accepted.ticketId }, { agent: main })
     await new Promise(resolve => setImmediate(resolve))
-    expect(store.repos.ticket.get(accepted.ticketId)?.outcome).toBe('completed')
+    expect(store.repos.ticket.get(accepted.ticketId)).toMatchObject({ state: 'waiting_human', outcome: null })
     expect(injected).toHaveLength(1)
     expect(injected[0].source.kind).not.toBe('user')
     expect(modelRequests).toBe(1)

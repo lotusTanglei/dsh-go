@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
+import { createWorkItemViews } from '../../src/workspace/work-item-views.js'
+import { queryOwnerTasks } from '../../src/workspace/task-search.js'
+import { deliveryWorkReceipt } from '../../src/workspace/deliveries.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -6,6 +9,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { encodeJson, openStore, type Store } from '../../src/store/index.js'
 import { WorkspaceError } from '../../src/workspace/commands.js'
 import { createDeliveries, deliveryDigest, validDeliveryInput, type DeliveryDispatchEvidence, type DeliveryDispatchRecord, type DeliveryImageReference, type DeliveryInput, type DeliveryModelSelection, type DeliveryPorts, type DeliveryTargetState, type DeliveryWakeDecision, type DeliveryWakeEvidence, type DeliveryWakeRecord } from '../../src/workspace/deliveries.js'
+import { createWorkItemService } from '../../src/workspace/work-items.js'
 import type { SessionTargetBinding } from '../../src/workspace/session-actions.js'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -158,9 +162,109 @@ function fixture(options: { images?: boolean; dispatch?: boolean; wake?: boolean
   }
 }
 const imageRef = (image: ImageRow): DeliveryImageReference => ({ imageId: image.imageId, digest: image.digest, seq: image.seq })
+const dispatchQuery = ({ epoch, requestId, confirmationId }: DeliveryInput) => ({ epoch, requestId, confirmationId })
 async function rejectsWith(promise: Promise<unknown>, code: string, status: number) {
   await expect(promise).rejects.toMatchObject({ code, status })
 }
+
+describe('confirmed delivery work items', () => {
+  it('registers only the first fenced dispatch, before Host control; keeps distinct objectives apart', async () => {
+    const f = fixture(), work = createWorkItemService(f.db.store)
+    f.ports.workItems = work
+    const first = f.input(), dispatch = f.ports.dispatch!
+    await f.service.prepare(first)
+    await f.service.confirm(first)
+    await f.service.status({ epoch: first.epoch, confirmationId: first.confirmationId })
+    await rejectsWith(f.service.status(dispatchQuery(first)), 'delivery_dispatch_not_found', 404)
+    await rejectsWith(f.service.dispatch({ ...first, text: 'different' }), 'delivery_confirmation_changed', 409)
+    expect(work.list()).toEqual([])
+    let beforeHost = 0
+    f.ports.dispatch = async (...args) => { beforeHost = work.list().length; return dispatch(...args) }
+    const receipt = await f.service.dispatch(first)
+    expect(beforeHost).toBe(1)
+    expect(work.list()).toMatchObject([{ target: 'existing-session', targetRef: SESSION, projectId: PROJECT.key, state: 'registered',
+      receipts: [expect.objectContaining({ state: 'accepted', requestId: first.requestId, digest: deliveryDigest(first) })] }])
+    expect(await f.service.dispatch(first)).toEqual(receipt)
+    expect(f.state.calls).toHaveLength(1)
+    expect(JSON.stringify(f.db.store.repos.side_effect.all())).not.toContain(first.text)
+    const link = f.db.store.repos.kv.get(`delivery-work:v1:${receipt.dispatchId}`)!.v
+    expect(JSON.stringify(work.list())).not.toContain(first.text)
+    const tasks = createWorkItemViews(f.db.store, work)
+    const list = (epoch: string, project: any) => queryOwnerTasks(f.db.store, work, tasks, async refs => {
+      expect(refs).toEqual([SESSION]); return project ? new Map([[SESSION, project]]) : new Map()
+    }, { action: 'list', epoch })
+    expect(await list(first.epoch, PROJECT)).toMatchObject({ total: 1, items: [{ state: 'registered', deliveryState: 'accepted', target: { ref: SESSION } }] })
+    const scoped = (projectKey: string) => queryOwnerTasks(f.db.store, work, tasks, async () => new Map([[SESSION, { ...PROJECT, name: 'Fixture' }]]), { epoch: first.epoch, action: 'list', projectKey })
+    expect(await scoped(`project:${PROJECT.key}`)).toMatchObject({ total: 1 })
+    expect(await scoped('project:unrelated')).toMatchObject({ total: 0 })
+    expect(await list('stale', PROJECT)).toMatchObject({ total: 0 })
+    expect(await list(first.epoch, undefined)).toMatchObject({ total: 0 })
+    expect(await list(first.epoch, { ...PROJECT, key: 'moved' })).toMatchObject({ total: 0 })
+    const entry = await queryOwnerTasks(f.db.store, work, tasks, async () => new Map([[SESSION, { ...PROJECT, name: 'Epoch fixture' }]]), { action: 'detail', epoch: first.epoch, id: work.list()[0]!.id })
+    expect(entry).toMatchObject({ receipts: [expect.objectContaining({ requestId: first.requestId, state: 'accepted' })] })
+    expect(JSON.stringify(entry)).not.toContain(first.text)
+    expect(deliveryWorkReceipt(f.db.store, first.epoch, SESSION, link)).toMatchObject({ state: 'accepted', requestId: first.requestId })
+    expect(deliveryWorkReceipt(f.db.store, 'another', SESSION, link)).toBeUndefined()
+    expect(deliveryWorkReceipt(f.db.store, first.epoch, 'another', link)).toBeUndefined()
+    expect(deliveryWorkReceipt(f.db.store, first.epoch, SESSION, { ...(link as any), digest: 'a'.repeat(64) })).toBeUndefined()
+    for (const next of [f.input({ operation: 'supplement' }), f.input({ operation: 'steer', text: 'Other goal' }),
+      f.input({ images: [imageRef(f.bindImage())] }), f.input({ operation: 'stop', text: 'cancel only' })]) {
+      await f.service.prepare(next); await f.service.confirm(next); await f.service.dispatch(next)
+    }
+    expect(work.list()).toHaveLength(3)
+    expect(work.list()[0]!.receipts).toHaveLength(2)
+  })
+
+  it.each(['blocked', 'dispatch_unknown'] as const)('retains %s across restart without retrying an execution', async state => {
+    const f = fixture(), input = f.input()
+    f.ports.workItems = createWorkItemService(f.db.store)
+    f.state.decision = { state, code: 'delivery_test_reason' }
+    await f.service.prepare(input); await f.service.confirm(input)
+    const receipt = await f.service.dispatch(input)
+    f.reopen()
+    const work = f.ports.workItems = createWorkItemService(f.db.store)
+    expect(await f.service.status(dispatchQuery(input))).toEqual(receipt)
+    expect(await f.service.dispatch(input)).toEqual(receipt)
+    expect(work.list()).toMatchObject([{ state: state === 'blocked' ? 'blocked' : 'unknown',
+      executions: [{ requestId: input.requestId, code: 'delivery_test_reason' }] }])
+    expect(f.state.calls).toHaveLength(1)
+    expect(f.dispatchRows()).toHaveLength(1)
+  })
+
+  it('never turns a crash-left dispatch fence into new registration or a Host call', async () => {
+    const f = fixture(), input = f.input()
+    await f.service.prepare(input); await f.service.confirm(input)
+    f.staleDispatch(input, 'dispatching')
+    const work = f.ports.workItems = createWorkItemService(f.db.store)
+    expect(await f.service.dispatch(input)).toMatchObject({ state: 'dispatch_unknown' })
+    expect(work.list()).toEqual([])
+    expect(f.state.calls).toHaveLength(0)
+  })
+
+  it('never loses the Host receipt or repeats dispatch when secondary evidence fails', async () => {
+    const f = fixture(), input = f.input(), work = createWorkItemService(f.db.store)
+    f.ports.workItems = { ...work, recordEvidence() { throw new Error('secondary write failed') } }
+    await f.service.prepare(input); await f.service.confirm(input)
+    const receipt = await f.service.dispatch(input)
+    expect(receipt).toMatchObject({ state: 'accepted' })
+    expect(await f.service.dispatch(input)).toEqual(receipt)
+    expect(f.state.calls).toHaveLength(1)
+    expect(work.list()).toHaveLength(1)
+  })
+
+  it('keeps the fence closed when registration fails, including across restart', async () => {
+    const f = fixture(), input = f.input()
+    f.ports.workItems = { ...createWorkItemService(f.db.store), register() { throw new Error('unavailable') } }
+    f.state.liveness = 'cold'
+    await f.service.prepare(input); await f.service.confirm(input)
+    expect(await f.service.dispatch(input)).toMatchObject({ state: 'blocked', code: 'delivery_registration_failed' })
+    f.reopen()
+    f.ports.workItems = createWorkItemService(f.db.store)
+    expect(await f.service.dispatch(input)).toMatchObject({ state: 'blocked' })
+    expect(f.ports.workItems.list()).toEqual([])
+    expect(f.state.wakeCalls).toHaveLength(0); expect(f.state.calls).toHaveLength(0)
+  })
+})
 
 describe('pre-delivery confirmation: prepared is not delivered', () => {
   it('prepares exact content metadata with no body persistence', async () => {
@@ -454,6 +558,44 @@ describe('dispatch: one durable control call for the exact confirmed payload', (
     expect(f.dispatchRows()).toEqual([]); expect(f.state.calls).toEqual([])
   })
 
+  it('queries an unfenced request without creating a dispatch, even for a cold target with bound images', async () => {
+    const f = fixture(), image = f.bindImage(), input = f.input({ images: [imageRef(image)] })
+    f.state.liveness = 'cold'
+    f.state.wakeDecision = { state: 'awake' }
+    const query = dispatchQuery(input)
+    let evidenceCalls = 0
+    f.state.evidence = () => { evidenceCalls++; return undefined }
+    await rejectsWith(f.service.status(query), 'delivery_dispatch_not_found', 404)
+    await f.service.prepare(input); await f.service.confirm(input)
+    // Even an orphaned wake fence is not authorization to resume or create a dispatch fence.
+    f.staleWake(input)
+    const rows = f.db.store.repos.side_effect.all(), counts = { ...f.state.counts }
+    await rejectsWith(f.service.status(query), 'delivery_dispatch_not_found', 404)
+    f.reopen()
+    await rejectsWith(f.service.status(query), 'delivery_dispatch_not_found', 404)
+    expect(f.db.store.repos.side_effect.all()).toEqual(rows)
+    expect(f.state.counts).toEqual(counts)
+    expect(f.dispatchRows()).toEqual([])
+    expect(evidenceCalls).toBe(0)
+  })
+
+  it('does not look up Host evidence for mismatched IDs or requests carrying a body or image refs', async () => {
+    const f = fixture(), input = f.input(), other = f.input()
+    for (const value of [input, other]) { await f.service.prepare(value); await f.service.confirm(value); f.staleDispatch(value, 'dispatching') }
+    let evidenceCalls = 0
+    f.state.evidence = () => { evidenceCalls++; return undefined }
+    const rows = f.dispatchRows(), query = dispatchQuery(input)
+    await rejectsWith(f.service.status({ ...query, requestId: other.requestId }), 'delivery_request_conflict', 409)
+    await rejectsWith(f.service.status({ ...query, confirmationId: other.confirmationId }), 'delivery_request_conflict', 409)
+    const resend = { ...query, text: input.text, images: input.images }
+    await rejectsWith(f.service.status(resend), 'delivery_invalid', 400)
+    f.state.epoch = 'new-epoch'
+    await rejectsWith(f.service.status(query), 'workspace_epoch_stale', 409)
+    expect(f.dispatchRows()).toEqual(rows)
+    expect(evidenceCalls).toBe(0)
+    expect(f.state.calls).toEqual([])
+  })
+
   it('keeps an unresolved Host call as dispatch_unknown, never resends and stays unknown across a real SQLite reopen', async () => {
     const f = fixture(), input = f.input({ text: 'Unknown outcome body' })
     await f.service.prepare(input); await f.service.confirm(input)
@@ -461,19 +603,21 @@ describe('dispatch: one durable control call for the exact confirmed payload', (
     const first = await f.service.dispatch(input)
     expect(first).toMatchObject({ state: 'dispatch_unknown', accepted: false, delivered: false, executed: null, completed: null, disposition: 'reconcile-only', code: 'delivery_dispatch_unknown' })
     expect(f.state.calls).toHaveLength(1)
-    expect(await f.service.dispatch(input)).toMatchObject({ state: 'dispatch_unknown', seq: 2 })
+    expect(await f.service.status(dispatchQuery(input))).toEqual(first)
     expect(f.state.calls).toHaveLength(1)
     f.reopen()
-    expect(await f.service.dispatch(input)).toMatchObject({ state: 'dispatch_unknown' })
+    expect(await f.service.status(dispatchQuery(input))).toEqual(first)
     expect(f.state.calls).toHaveLength(1)
     expect(await f.service.reconcile()).toEqual({ accepted: 0, interrupted: 0, unknown: 1, blocked: 0 })
     expect(f.state.calls).toHaveLength(1)
     expect(JSON.stringify(f.db.store.repos.side_effect.all())).not.toContain('Unknown outcome body')
     // Exact target evidence may reconcile the unknown later; it never becomes a resend.
     f.state.evidence = record => ({ dispatchId: record.dispatchId, confirmationId: record.confirmationId, sessionId: record.target.sessionId, digest: record.digest, messageId: record.messageId!, durable: true, accepted: true })
-    const reconciled = await f.service.dispatch(input)
-    expect(reconciled).toMatchObject({ state: 'accepted', accepted: true, executed: null, completed: null, disposition: 'target-durable-receipt', seq: 3 })
+    const reconciled = await f.service.status(dispatchQuery(input))
+    expect(reconciled).toMatchObject({ ...dispatchQuery(input), dispatchId: first.dispatchId, messageId: first.messageId,
+      state: 'accepted', accepted: true, executed: null, completed: null, disposition: 'target-durable-receipt', seq: 3 })
     expect(f.state.calls).toHaveLength(1)
+    expect(f.dispatchRows()).toHaveLength(1)
   })
 
   it('reports a cold target as blocked without an adapter call and never retries it', async () => {
@@ -499,9 +643,9 @@ describe('dispatch: one durable control call for the exact confirmed payload', (
   it('reconciles a crash-left dispatching fence to unknown, then only to accepted with exact evidence, never by resending', async () => {
     const f = fixture(), input = f.input({ text: 'Crash fence body' })
     await f.service.prepare(input); await f.service.confirm(input)
-    f.staleDispatch(input, 'dispatching')
-    const unknown = await f.service.dispatch(input)
-    expect(unknown).toMatchObject({ state: 'dispatch_unknown', seq: 2 })
+    const fence = f.staleDispatch(input, 'dispatching')
+    const unknown = await f.service.status(dispatchQuery(input))
+    expect(unknown).toMatchObject({ ...dispatchQuery(input), dispatchId: fence.dispatchId, state: 'dispatch_unknown', seq: 2 })
     expect(f.state.calls).toEqual([])
     expect(await f.service.reconcile()).toEqual({ accepted: 0, interrupted: 0, unknown: 1, blocked: 0 })
     expect(f.state.calls).toEqual([])

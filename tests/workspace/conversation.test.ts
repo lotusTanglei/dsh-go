@@ -30,12 +30,36 @@ function deepFreeze<T>(value: T): T {
 }
 
 describe('pure Conversation fold', () => {
+  it('tracks the active chat through a tool-only step while a followup waits for its own turn', () => {
+    const events = [splice(0, 'next-turn', 0, [user('first')]), event(1, 'turn/start', { turn: 25 }), splice(2, 'next-turn', 0, [], 1), event(3, 'step/start', { turn: 25, step: 1 }), event(4, 'user/message', user('first'))]
+    const page = conversationPage(events, { epoch })
+    expect(page.items[0]).toMatchObject({ stage: 'admitted', replyState: 'waiting' })
+    events.push(event(5, 'assistant/message', { turn: 25, message: { ...assistant('internal'), content: [{ type: 'reasoning', text: 'PRIVATE' }, { type: 'tool-call', name: 'PRIVATE' }] } }), splice(6, 'next-turn', 0, [user('second')]))
+    const busy = conversationPage(events, { epoch, after: page.nextAfter })
+    expect(busy.items).toMatchObject([{ id: 'first', replyState: 'tools' }, { id: 'second', stage: 'queued' }])
+    expect(JSON.stringify(busy)).not.toContain('PRIVATE')
+    expect(busy.latestAssistant).toBeUndefined()
+    events.push(event(7, 'assistant/message', { turn: 25, message: assistant('answer1') }), event(8, 'turn/end', { turn: 25, reason: { kind: 'completed' } }), event(9, 'turn/start', { turn: 26 }), splice(10, 'next-turn', 0, [], 1), event(11, 'step/start', { turn: 26, step: 1 }), event(12, 'user/message', user('second')))
+    const reply = conversationPage(events, { epoch, after: busy.nextAfter })
+    expect(reply.items).toMatchObject([{ id: 'answer1', text: 'answer1' }, { id: 'first', replyState: 'replied' }, { id: 'second', replyState: 'waiting' }])
+    events.push(event(13, 'assistant/message', { turn: 26, message: assistant('answer2') }), event(14, 'turn/end', { turn: 26, reason: { kind: 'completed' } }))
+    expect(conversationPage(events, { epoch, after: reply.nextAfter }).items).toMatchObject([{ id: 'answer2', text: 'answer2' }, { id: 'second', replyState: 'replied' }])
+  })
+
+  it.each(['error', 'aborted', 'completed'])('surfaces %s without leaking a cause or claiming a reply', kind => {
+    const events = [event(0, 'turn/start', { turn: 1 }), event(1, 'user/message', user('human')), event(2, 'turn/end', { turn: 1, reason: { kind, error: 'PRIVATE' } })]
+    const page = conversationPage(events, { epoch })
+    expect(page.items[0]?.replyState).toBe(kind === 'error' ? 'failed' : kind === 'aborted' ? 'stopped' : 'empty')
+    expect(JSON.stringify(page)).not.toContain('PRIVATE')
+    expect(page.latestAssistant).toBeUndefined()
+  })
+
   it('merges queued → claimed → admitted by message id and keeps first seq/time', () => {
     const human = user('human', 'Original input')
     const events = [splice(0, 'next-turn', 0, [human]), event(1, 'turn/start', { turn: 1 }), splice(2, 'next-turn', 0, [], 1), event(3, 'step/start', { turn: 1, step: 1 }), event(4, 'user/message', user('human', 'Admitted input'))]
     expect(foldConversation(events.slice(0, 1))).toEqual([{ id: 'human', seq: 0, lastSeq: 0, at: 1000, kind: 'user', text: 'Original input', stage: 'queued' }])
     expect(foldConversation(events.slice(0, 3))).toEqual([{ id: 'human', seq: 0, lastSeq: 2, at: 1000, kind: 'user', text: 'Original input', stage: 'claimed' }])
-    expect(foldConversation(events)).toEqual([{ id: 'human', seq: 0, lastSeq: 4, at: 1000, kind: 'user', text: 'Admitted input', stage: 'admitted' }])
+    expect(foldConversation(events)).toEqual([{ id: 'human', seq: 0, lastSeq: 4, at: 1000, kind: 'user', text: 'Admitted input', stage: 'admitted', replyState: 'waiting' }])
   })
 
   it('reconstructs both queues including invisible messages and non-tail insertion positions', () => {
@@ -206,7 +230,7 @@ describe('Conversation pagination', () => {
     expect(ids(recent.items)).toEqual(['a3', 'a4'])
     const changed = [...initial, event(6, 'turn/start', { turn: 1 }), splice(7, 'next-turn', 0, [], 1), event(8, 'step/start', { turn: 1, step: 1 }), event(9, 'user/message', user('old', 'Now admitted')), event(10, 'assistant/message', { message: assistant('latest') })]
     const updates = conversationPage(changed, { epoch, after: recent.nextAfter, limit: 1 })
-    expect(updates.items).toEqual([{ id: 'old', seq: 0, lastSeq: 9, at: 1000, kind: 'user', text: 'Now admitted', stage: 'admitted' }])
+    expect(updates.items).toEqual([{ id: 'old', seq: 0, lastSeq: 9, at: 1000, kind: 'user', text: 'Now admitted', stage: 'admitted', replyState: 'waiting' }])
     expect(updates.hasMore).toBe(true)
     const rest = conversationPage(changed, { epoch, after: updates.nextAfter, limit: 1 })
     expect(ids(rest.items)).toEqual(['latest'])

@@ -106,16 +106,17 @@ describe('CLOSE-OUT C2 offline concurrency and bounded capacity', () => {
     const start = performance.now()
     const starts = await Promise.all(accepted.map(({ id }) => runtime.startAssignment(id)))
     const activeAfterStart = s.repos.assignment.all().filter(row => row.state === 'running').length
-    for (let round = 0; round < 5 && s.repos.ticket.all().some(row => row.state !== 'ended'); round++) {
+    const awaitingReview = () => s.repos.ticket.all().filter(row => row.state === 'waiting_human' && row.outcome === null).length
+    for (let round = 0; round < 5 && awaitingReview() < accepted.length; round++) {
       for (const worker of workers.filter(item => !item.disposed)) worker.settle({ structured: readyReport })
       for (let turn = 0; turn < 8; turn++) await new Promise<void>(done => setImmediate(done))
       await runtime.tick()
     }
-    const finished = s.repos.ticket.all().filter(row => row.state === 'ended').length
+    const pendingReviewTickets = awaitingReview()
     await runtime.dispose(); disposed = true
-    evidence('capacity', { maxWorkers: defaults.maxWorkers, requested: accepted.length, starts, activeAfterStart, peakFakeWorkers: peakWorkers, totalFakeWorkers: workers.length, finishedTickets: finished, liveAgentsAfterDispose: agents.size, durationMs: performance.now() - start, realModelCalls: 0, explicitBoundary: 'real product runtime + SQLite, fake DSH Router/Worker activation handles only' })
+    evidence('capacity', { maxWorkers: defaults.maxWorkers, requested: accepted.length, starts, activeAfterStart, peakFakeWorkers: peakWorkers, totalFakeWorkers: workers.length, pendingReviewTickets, liveAgentsAfterDispose: agents.size, durationMs: performance.now() - start, realModelCalls: 0, explicitBoundary: 'real product runtime + SQLite, fake DSH Router/Worker activation handles only' })
     expect(activeAfterStart).toBe(defaults.maxWorkers); expect(peakWorkers).toBeLessThanOrEqual(defaults.maxWorkers)
     expect(starts.filter(row => row.code === 'SA_QUEUED')).toHaveLength(2)
-    expect(workers).toHaveLength(accepted.length); expect(finished).toBe(accepted.length); expect(agents.size).toBe(0)
+    expect(workers).toHaveLength(accepted.length); expect(pendingReviewTickets).toBe(accepted.length); expect(agents.size).toBe(0)
   })
 })

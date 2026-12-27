@@ -1,6 +1,7 @@
 import type { TicketBrief } from '../domain/ticket.js'
 
 export type ReportState = 'progress' | 'ready' | 'blocked' | 'failed'
+type FinalReportState = Exclude<ReportState, 'progress'>
 export type AcceptanceResult = 'passed' | 'failed' | 'not-run'
 
 export interface ReportAcceptance {
@@ -90,6 +91,16 @@ export function inspectReport(value: unknown, brief: TicketBrief): ReportValidat
 /** Runtime type guard used by Router/dispatch boundaries. */
 export function validateReport(value: unknown, brief: TicketBrief): value is Report {
   return inspectReport(value, brief).valid
+}
+
+export type FinalReport = Report & { readonly state: FinalReportState }
+export function isFinalReportState(value: unknown): value is FinalReportState {
+  return value === 'ready' || value === 'blocked' || value === 'failed'
+}
+
+/** A final result is reviewable, not completion. Only passing evidence may be accepted. */
+export function isAcceptableReport(report: FinalReport): boolean {
+  return report.state === 'ready' && report.needHuman.length === 0 && report.acceptance.every(row => row.result === 'passed')
 }
 
 /** Build an immutable report and apply the same boundary checks as parsing. */

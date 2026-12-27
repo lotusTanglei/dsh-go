@@ -7,6 +7,15 @@ export type TicketState = 'open' | 'running' | 'waiting_human' | 'ended'
 export type EndedBy = 'executor' | 'human' | 'watchdog'
 export type Outcome = 'completed' | 'stopped' | 'failed' | 'dropped'
 
+export type TicketReviewAction = 'accept' | 'return' | 'supplement'
+const reviewStates = { accept: 'accepted', return: 'returned', supplement: 'supplement_requested' } as const
+export interface ReportFence { readonly assignmentId: AssignmentId; readonly reportRevision: string }
+export interface TicketReview extends ReportFence {
+  readonly state: 'pending' | typeof reviewStates[TicketReviewAction]
+  readonly at: number
+  readonly reason?: string
+}
+
 export interface AcceptanceCriterion {
   readonly id: string
   readonly check: string
@@ -41,6 +50,7 @@ export interface Ticket {
   readonly assignments: readonly AssignmentId[]
   readonly currentAssignment?: AssignmentId
   readonly attention?: { readonly id: string; readonly question: string; readonly at: number }
+  readonly review?: TicketReview
   readonly stoppedByHuman: boolean
   readonly ended?: { readonly at: number; readonly by: EndedBy; readonly outcome: Outcome; readonly reason?: string }
 }
@@ -59,6 +69,8 @@ export type TicketEvent =
   | { readonly type: 'ask_router'; readonly at: number; readonly attention?: { readonly id: string; readonly question: string } }
   | { readonly type: 'human_answer'; readonly at: number; readonly trust: Trust; readonly answer?: string }
   | { readonly type: 'approval_decision'; readonly at: number; readonly trust: Trust; readonly approved?: boolean }
+  | ({ readonly type: 'report_submitted'; readonly at: number } & ReportFence)
+  | ({ readonly type: 'report_reviewed'; readonly at: number; readonly trust: Trust; readonly action: TicketReviewAction; readonly reason?: string } & ReportFence)
   | { readonly type: 'end'; readonly at: number; readonly by: EndedBy; readonly outcome: Outcome; readonly reason?: string }
   | { readonly type: 'stop'; readonly at: number; readonly by: 'human' | 'watchdog' | 'executor'; readonly reason?: string }
   | { readonly type: 'resume'; readonly at: number; readonly trust: Trust; readonly mandateValid: boolean; readonly hasPendingInput: boolean }
@@ -105,8 +117,9 @@ export function transition(ticket: Ticket, event: TicketEvent): Ticket {
     case 'assignment_start': {
       if (ticket.state !== 'open') throw new Error(`ticket: ${ticket.state} → running is invalid`)
       if (!event.hasCapacity) throw new Error('ticket: assignment_start requires available capacity')
+      if (ticket.currentAssignment || ticket.assignments.length) throw new Error('ticket: executor already claimed')
       const id = event.assignmentId
-      return next(ticket, event, { state: 'running', currentAssignment: id, assignments: Object.freeze(ticket.assignments.includes(id) ? [...ticket.assignments] : [...ticket.assignments, id]) })
+      return next(ticket, event, { state: 'running', currentAssignment: id, assignments: Object.freeze([id]) })
     }
     case 'waiting':
     case 'request_approval':
@@ -117,8 +130,24 @@ export function transition(ticket: Ticket, event: TicketEvent): Ticket {
     case 'human_answer':
     case 'approval_decision': {
       if (ticket.state !== 'waiting_human') throw new Error(`ticket: ${ticket.state} cannot receive human answer`)
+      if (ticket.review) throw new Error('ticket: report review requires an exact owner decision')
       if (event.trust !== 'human') throw new Error('ticket: only human answers may resume work')
       return next(ticket, event, { state: 'running', attention: undefined })
+    }
+    case 'report_submitted': {
+      if ((ticket.state !== 'running' && ticket.state !== 'waiting_human') || ticket.currentAssignment !== event.assignmentId || ticket.review) throw new Error('ticket: stale report assignment')
+      const review = Object.freeze({ assignmentId: event.assignmentId, reportRevision: event.reportRevision, state: 'pending' as const, at: event.at })
+      const attention = Object.freeze({ id: event.reportRevision, question: 'Awaiting owner review of the executor report.', at: event.at })
+      return next(ticket, event, { state: 'waiting_human', currentAssignment: undefined, attention, review })
+    }
+    case 'report_reviewed': {
+      if (event.trust !== 'human' || ticket.state !== 'waiting_human' || ticket.currentAssignment || ticket.review?.state !== 'pending'
+        || ticket.review.assignmentId !== event.assignmentId || ticket.review.reportRevision !== event.reportRevision) throw new Error('ticket: report review is not current')
+      const review = Object.freeze({ ...ticket.review, state: reviewStates[event.action], at: event.at, ...(event.reason ? { reason: event.reason } : {}) })
+      if (event.action === 'accept') return next(end(ticket, { type: 'end', by: 'human', outcome: 'completed', at: event.at }), event, { attention: undefined, review })
+      const question = event.action === 'return' ? 'Owner returned the report.' : 'Owner requested a supplement.'
+      const attention = Object.freeze({ id: event.reportRevision, question: `${question} Further execution requires a new confirmation.`, at: event.at })
+      return next(ticket, event, { attention, review })
     }
     case 'end':
     case 'stop': {

@@ -26,10 +26,29 @@ function storage() {
 const plain = (value: any) => JSON.parse(JSON.stringify(value))
 
 describe('actual composer state closures (not UI rendering)', () => {
-  it('defaults only brand new state to planning, retaining an existing empty or legacy message draft', () => {
+  it('shows queue and tool status inline and clears it on a real answer', () => {
+    const feedback = closure('chatFeedback', { tr: (key: string) => key })
+    expect(feedback({ stage: 'queued' })).toBe('ChatQueued')
+    expect(feedback({ stage: 'admitted', replyState: 'tools' })).toBe('ChatTools')
+    expect(feedback({ stage: 'admitted', replyState: 'replied' })).toBe('')
+    expect(feedback({ stage: 'admitted', replyState: 'failed' })).toBe('ChatFailed')
+  })
+
+  it('retires the generic accepted notice for chat but not targeted work', () => {
+    let notice = ''
+    const apply = closure('applyReceipt', { composerCache: { current: { e: {} } }, saveComposer() {}, alive: { current: true }, draftEpochRef: { current: 'e' }, setNotice: (value: string) => { notice = value }, tr: (key: string) => key })
+    apply('e', { intent: 'ticket-input' }, { accepted: true })
+    expect(notice).toBe('AcceptedNotice')
+    apply('e', { intent: 'message' }, { accepted: true })
+    expect(notice).toBe('')
+    apply('e', { intent: 'message' }, { accepted: false })
+    expect(notice).toBe('UnknownNotice')
+  })
+
+  it('defaults new drafts to chat, retaining an existing empty or legacy message draft', () => {
     const blankComposer = closure('blankComposer'), sessionStorage = storage()
     const read = closure('readComposer', { blankComposer, sessionStorage, storageKey: (epoch: string) => `draft:${epoch}` })
-    expect(read('new').intent).toBe('new-task')
+    expect(read('new').intent).toBe('message')
     for (const saved of [{ draft: '', intent: 'message' }, { draft: 'legacy body' }]) {
       sessionStorage.setItem('draft:current', JSON.stringify(saved))
       expect(read('current')).toMatchObject({ draft: saved.draft, intent: 'message' })
@@ -101,7 +120,7 @@ describe('actual reply baseline and explicit reading closures', () => {
   it('keeps the first reply visible when sending races the first history request', async () => {
     const h = replyFixture(), saved = { draft: 'Plan a scoped check', intent: 'new-task', pending: null, target: null, origin: null }
     const submit = closure('submit', {
-      sendBusy: { current: false }, epochRef: { current: 'current' }, draftEpochRef: { current: 'current' }, historyRef: { current: 'current' },
+      sendBusy: { current: false }, modelLock: { current: false }, epochRef: { current: 'current' }, draftEpochRef: { current: 'current' }, historyRef: { current: 'current' },
       workspaceRef: { current: { capabilities: { send: true } } }, composerRef: { current: saved },
       imageBusyRef: { current: null }, imageDraftsRef: { current: {} }, array: (value: any) => Array.isArray(value) ? value : [],
       replyBaselineReady: h.replyBaselineReady, replyReadThrough: h.replyReadThrough, conversations: h.conversations,

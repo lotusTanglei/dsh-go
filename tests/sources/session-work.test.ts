@@ -18,6 +18,43 @@ function fixture(ids = ['one']) {
 }
 afterEach(() => vi.restoreAllMocks())
 describe('SessionWorkSource read-only current-host coverage', () => {
+  it('prioritizes only visible deep-link identities and binds the entire cursor to the same selection', async () => {
+    const f=fixture(['a','b','c','denied','excluded']); f.state.excluded=['excluded']; f.state.denied=['denied']
+    f.ports.listProjects=()=>[{id:'aaa',title:'Same',sessionIds:[]},{id:'zzz',title:'Same',sessionIds:['a','b','c','denied','excluded']}]
+    await f.source.start(); const focusProject='project:zzz'
+    const hit=await f.source.listScopeProjects({focusProject,limit:1}); expect(hit.items[0]?.key).toBe('zzz')
+    expect((await f.source.listScopeProjects({focusProject,limit:1,cursor:hit.next})).items[0]?.key).toBe('aaa')
+    await expect(f.source.listScopeProjects({limit:1,cursor:hit.next})).rejects.toMatchObject({status:409})
+    const options={view:'included' as const,projectKey:focusProject,limit:1,focusSession:'c'}
+    const page=await f.source.list(options); expect(page.items[0]?.sessionId).toBe('c')
+    expect((await f.source.list({...options,cursor:page.next})).items[0]?.sessionId).toBe('a')
+    await expect(f.source.list({...options,focusSession:'b',cursor:page.next})).rejects.toMatchObject({status:409})
+    for (const focusSession of ['excluded','denied','absent']) expect((await f.source.list({...options,focusSession})).items[0]?.sessionId).toBe('a')
+    expect(vi.mocked(f.ports.read).mock.calls.some(c=>['denied','excluded'].includes(c[0]))).toBe(false)
+  })
+  it('searches project and session identities with revision-bound windows, no private, excluded or internal data', async () => {
+    const f = fixture(['one','two','three','denied','internal','excluded','archived'])
+    f.state.owned = ['internal']; f.state.excluded = ['excluded']; f.state.denied = ['denied']
+    f.ports.getExcludedProjects = () => ['archived-project']
+    f.ports.listProjects = () => [{id:'a',title:'Match project',sessionIds:['one']},{id:'b',title:'Match project',sessionIds:['two']},{id:'archived-project',title:'Match hidden',sessionIds:['archived']}]
+    f.state.values.one = { title: 'MaTch session', secret: 'not disclosed' }
+    f.state.values.two = { title: 'Match session' }
+    await f.source.start()
+    const first = await f.source.search({query:'match',limit:2})
+    expect(first.items.map((p:any)=>p.key)).toEqual(['a','b']); expect(f.ports.read).not.toHaveBeenCalled()
+    const second = await f.source.search({query:'MATCH',cursor:first.next,limit:2,revision:first.revision})
+    expect(second.items.map((p:any)=>p.sessionId)).toEqual(['one']); expect(JSON.stringify(second)).not.toContain('not disclosed')
+    await expect(f.source.search({query:'other',cursor:first.next,limit:2})).rejects.toMatchObject({status:409})
+    const last = await f.source.search({query:'match',cursor:second.next,limit:2})
+    expect(last).toMatchObject({hasMore:false,items:[{sessionId:'two'}]})
+    expect(vi.mocked(f.ports.read).mock.calls.map(c=>c[0])).toEqual(['one','three','two'])
+    f.state.excluded.push('one'); await expect(f.source.search({query:'match',revision:first.revision})).rejects.toMatchObject({status:409})
+  })
+  it('drops a mixed project and session page if access changes during observation', async () => {
+    const f = fixture(); f.ports.listProjects = () => [{id:'a',title:'Sensitive',sessionIds:['one']}]
+    f.ports.read = async () => { f.state.denied.push('one'); return { asOfSeq: 1, values:{title:'Sensitive session'} } }
+    await f.source.start(); await expect(f.source.search({query:'sensitive'})).rejects.toMatchObject({status:409})
+  })
   it('starts cold, never normalizes/triggers/replies, includes ordinary forks and excludes only internal ancestry/subagents/forbidden', async () => {
     const f = fixture(['one', 'main', 'worker', 'forbidden'])
     f.state.owned = ['main']; f.state.denied = ['forbidden']

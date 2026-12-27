@@ -43,8 +43,24 @@ function harness(initial: any = settings()) {
   const input = (index: number, value: any, tag = 'input') => { const node = nodes(view).filter(v => v.tag === tag)[index]!; expect(node).toBeDefined(); if (!node.props.disabled) node.props.onChange({ target: { value, checked: value } }); render() }
   const submit = async () => { const node = find('form'); await node.props.onSubmit({ preventDefault() {} }); render(); await flush() }
   render()
-  return { render, flush, calls, press, input, submit, nodes: () => nodes(view), text: () => text(view), find, setReply: (fn: typeof respond) => { respond = fn }, minted: () => minted, state: () => slots.find(v => v?.current?.state)?.current.state }
+  return { health: (data: any) => components.Health({ ...data, time: () => "checked" }), render, flush, calls, press, input, submit, nodes: () => nodes(view), text: () => text(view), find, setReply: (fn: typeof respond) => { respond = fn }, minted: () => minted, state: () => slots.find(v => v?.current?.state)?.current.state }
 }
+
+it("renders read-only owner health, never inferring authorization or exposing arbitrary audit data", () => {
+  const ui = harness()
+  const before = ui.calls.length // harness initially mounts the separate stage editor
+  const data = { host: { source: "runtime", reason: "runtime_metadata", version: "0.3.0-rc.5", compatibility: "verified", capabilities: { sessionRead: true, agent: false } },
+    permissions: { approved: 2, pending: 0, denied: 1 }, isolation: { networkPolicy: "unrestricted" },
+    executionBoundary: { state: "verified-dir" },
+    audit: { events: [{ action: "execution", state: "running", ref: "a".repeat(16), executionRef: "b".repeat(16), message: "SECRET", requestRef: "/private/SECRET" }, { action: "SECRET", state: "denied" }] } }
+  const view = ui.health(data), result = text(view)
+  for (const term of ["0.3.0-rc.5", "尚未验证", "不代表当前授权", "网络未限制", "已批准: 2", "a".repeat(16), "b".repeat(16)]) expect(result).toContain(term)
+  expect(result).not.toMatch(/SECRET|限定目录已核实/)
+  expect(nodes(view).some(n => n.tag === "button" || n.props.onClick)).toBe(false)
+  expect(text(ui.health({host:{version:"SECRET"}}))).toContain("未知")
+  expect(text(ui.health({}))).toContain("没有可显示")
+  expect(ui.calls).toHaveLength(before)
+})
 
 // Executes the complete serialized factory and actual handlers with tiny hook scheduling.
 // This is interaction/closure contract evidence, not a React DOM, screenshot or visual acceptance claim.
@@ -103,13 +119,13 @@ describe('stage models actual configuration handlers', () => {
     h.setReply(async () => settings(config(4))); await h.press('Refresh')
     h.setReply(async () => envelope(input, settings({ ...input.config, revision: 3 }))); await h.press('MutationStatus')
     expect(h.state().pending).toBeNull(); expect(h.state().history).toHaveLength(1); expect(h.state().settings.configVersion).toBe(4); expect(h.state().needsReset).toBe(true)
-    await h.press('载入 Host 最新配置（替换当前表单）'); expect(h.state().form.revision).toBe(4); expect(h.state().needsReset).toBe(false)
+    await h.press('重新加载并替换表单'); expect(h.state().form.revision).toBe(4); expect(h.state().needsReset).toBe(false)
   })
   it('unlocks editing after journal-rejected save409 while retaining the old CAS until explicit reload', async () => {
     const h = harness(); await h.flush(); await h.press('默认路由'); h.setReply(async (_path, input) => envelope(input, undefined, 'rejected', { code: 'stage_models_revision_conflict' })); await h.submit()
     expect(h.state().pending).toBeNull(); expect(h.state().history[0].mutation.state).toBe('rejected'); h.input(2, 'high', 'select'); expect(h.state().form.default.reasoningEffort).toBe('high'); expect(h.state().form.revision).toBe(2)
     h.setReply(async () => settings(config(4))); await h.press('Refresh'); expect(h.state().form.revision).toBe(2); expect(h.state().settings.configVersion).toBe(4)
-    await h.press('载入 Host 最新配置（替换当前表单）'); expect(h.state().form.revision).toBe(4); expect(h.state().history).toHaveLength(1)
+    await h.press('重新加载并替换表单'); expect(h.state().form.revision).toBe(4); expect(h.state().history).toHaveLength(1)
   })
   it.each(['digest', 'requestId', 'epoch', 'kind', 'version', 'updatedAt'])('rejects contradictory mutation %s before applying a saved config', async field => {
     const h = harness(); await h.flush(); await h.press('默认路由'); h.input(2, 'high', 'select')
@@ -124,7 +140,7 @@ describe('stage models actual configuration handlers', () => {
   it('keeps edits across refresh without borrowing the new CAS revision; reset is explicit', async () => {
     const h = harness(); await h.flush(); await h.press('默认路由'); h.input(2, 'high', 'select'); h.setReply(async () => settings(config(3))); await h.press('Refresh')
     expect(h.state().form.revision).toBe(2); expect(h.state().form.default.reasoningEffort).toBe('high'); expect(h.state().settings.configVersion).toBe(3); await h.press('SaveModels'); expect(h.calls.map(v => v.input.action)).not.toContain('save')
-    await h.press('载入 Host 最新配置（替换当前表单）'); expect(h.state().form.revision).toBe(3); expect(h.state().form.default.reasoningEffort).toBeUndefined()
+    await h.press('重新加载并替换表单'); expect(h.state().form.revision).toBe(3); expect(h.state().form.default.reasoningEffort).toBeUndefined()
   })
   it('fences an old save on epoch changes, retaining evidence without adopting late success', async () => {
     const h = harness(); await h.flush(); await h.press('默认路由'); const d = deferred(); h.setReply(async () => d.promise); const pending = h.submit(), oldConfig = h.calls.at(-1)?.input.config
@@ -133,7 +149,7 @@ describe('stage models actual configuration handlers', () => {
   })
   it('loads real reasoning metadata for the selected model and blocks saving while inspect is pending', async () => {
     const h = harness(); await h.flush(); await h.press('默认路由'); const d = deferred(); h.setReply(async () => d.promise)
-    h.input(1, 'second', 'select'); await h.flush(); expect(h.state().form.default.reasoningEffort).toBeUndefined(); expect(h.text()).toContain('正在核实'); await h.press('SaveModels'); expect(h.calls.map(v => v.input.action)).not.toContain('save')
+    h.input(1, 'second', 'select'); await h.flush(); expect(h.state().form.default.reasoningEffort).toBeUndefined(); expect(h.text()).toContain('正在检查模型…'); await h.press('SaveModels'); expect(h.calls.map(v => v.input.action)).not.toContain('save')
     d.resolve({ provider: 'provider', model: 'second', reasoningEfforts: [{ id: 'deep', name: '深入' }], defaultEffort: 'deep' }); await h.flush()
     expect(h.state().metadata[JSON.stringify(['provider', 'second'])].reasoningEfforts[0].id).toBe('deep'); expect(h.nodes().some(v => v.tag === 'option' && v.props.value === 'deep')).toBe(true)
   })

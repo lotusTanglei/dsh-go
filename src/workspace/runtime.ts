@@ -4,21 +4,28 @@ import { threadKey } from '../domain/ids.js'
 import type { Policy } from '../domain/policy.js'
 import type { SessionSource } from '../sources/session.js'
 import { createTrigger } from '../domain/trigger.js'
+import { chatModelSnapshot } from './chat-model.js'
 import { bindWorkspace, commandError, validateCommand, type CommandRecord, type WorkspaceCommand } from './commands.js'
 import { createWorkspaceIngress } from './ingress.js'
 import { conversationPage } from './conversation.js'
 import { createAdmissionService } from './admission.js'
 import { readWorkspaceBriefing } from './briefing.js'
+import { createWorkItemService, type WorkItemService } from './work-items.js'
 
 /** Host-only facade. Browser clients never select an Agent, role, actor or Session. */
 export function createWorkspaceRuntime(store: Store, config: Config, policy: Policy, ports: {
   ctx: any; mainId: string; source: SessionSource; engine: any
+  /** Runtime-lifecycle WorkItem registry; absent only for direct lightweight adapters. */
+  workItems?: WorkItemService
+  executionBoundaryVerified?: boolean
   sessionWork?: () => Promise<import('../sources/session-work.js').SessionWorkList>
   deliverTicket(id: string): Promise<void>; approvalsReady(id: string): boolean; mandateValid(row: any): boolean
 }) {
   const { ctx, mainId, source, engine } = ports
   const bindings = bindWorkspace(store, mainId)
   const current = bindings.current
+  // Lightweight adapters may inject an isolated service; production receives the durable Store-backed service.
+  const workItems = ports.workItems ?? createWorkItemService(store)
   const modelAvailable = async () => {
     const selection = ctx.agents.get(mainId)?.model?.current?.()
     if (!selection?.provider || !selection?.model || !ctx.llm?.resolveModelInfo) return false
@@ -67,6 +74,29 @@ export function createWorkspaceRuntime(store: Store, config: Config, policy: Pol
   })
   const admission = createAdmissionService(store, { policy, workRoot: config.workRoot, timeoutMs: config.approvalTimeoutMs, paused: () => config.paused || engine.paused() })
   const requireEpoch = (epoch: unknown) => { if (epoch !== current.epoch) return commandError('epoch_mismatch') }
+  const registerApprovedWorkItem = (receipt: import('./admission.js').AdmissionPlanDTO) => {
+    if (!['consumed', 'approved'].includes(receipt.state) || typeof receipt.planId !== 'string' || typeof receipt.brief?.goal !== 'string') return undefined
+    const acceptanceCriteria = Array.isArray(receipt.brief.acceptance)
+      ? receipt.brief.acceptance.map((row: any) => typeof row?.check === 'string' ? row.check : '').filter(Boolean)
+      : []
+    // Recovery after an admission commit is registration only, never a new execution.
+    const prior = workItems.list().find(row => row.target === 'agent-task' && row.targetRef === receipt.planId && row.objective === receipt.brief.goal)
+    if (prior) return prior
+    const draft = workItems.draft({
+      objective: receipt.brief.goal,
+      title: receipt.brief.goal,
+      target: { kind: 'agent-task', id: receipt.planId },
+      plan: receipt.brief,
+      acceptanceCriteria,
+      intent: 'execute',
+      source: 'new-task',
+      state: 'planned',
+    })
+    const item = workItems.register(workItems.confirm(draft, 'execute'))
+    // One immutable approval can be valid while policy or the local boundary prevents start.
+    const code = receipt.blockedReason || (ports.executionBoundaryVerified === false ? 'SA_EXECUTION_BOUNDARY_UNVERIFIED' : undefined)
+    return item && code ? workItems.execute(item.id, { state: 'blocked', code, requestId: receipt.requestId }) : item
+  }
   async function currentCommand() {
     // Use committed turn boundaries, not a global last request or model-authored requestId.
     const snapshot = await ctx.sessionQuery.readSession(mainId)
@@ -84,7 +114,7 @@ export function createWorkspaceRuntime(store: Store, config: Config, policy: Pol
     return admitted
   }
   return {
-    current, ingress, admission, modelAvailable, requireEpoch,
+    current, ingress, admission, modelAvailable, requireEpoch, workItems,
     async workspace(input: { cursor?: string; limit?: number; planId?: string } = {}) {
       const available = await modelAvailable()
       const limit = input.limit ?? 100
@@ -94,9 +124,10 @@ export function createWorkspaceRuntime(store: Store, config: Config, policy: Pol
       if (input.cursor && offset === 0) return commandError('admission_resync_required')
       const page = plans.slice(offset, offset + limit)
       return { epoch: current.epoch, archiveEpochs: bindings.archives.map(row => ({ epoch: row.epoch, createdAt: row.createdAt })),
-        state: active() ? 'ready' : 'unavailable', model: { available, ...(available ? {} : { code: 'model_unavailable' }) }, serverTime: Date.now(),
-        capabilities: { conversation: true, send: available && !config.paused && !engine.paused(), workerExecution: false, executionReason: 'SA_EXECUTION_BOUNDARY_UNVERIFIED' },
+        state: active() ? 'ready' : 'unavailable', model: { ...chatModelSnapshot(current.epoch, active()?.model?.current?.()), available, ...(available ? {} : { code: 'model_unavailable' }) }, serverTime: Date.now(),
+        capabilities: { conversation: true, send: available && !config.paused && !engine.paused(), workerExecution: ports.executionBoundaryVerified === true, ...(ports.executionBoundaryVerified ? {} : { executionReason: 'SA_EXECUTION_BOUNDARY_UNVERIFIED' }) },
         briefing: readWorkspaceBriefing(store),
+        workItems: workItems.list(),
         ...(ports.sessionWork ? { sessionWork: await ports.sessionWork().catch((): import('../sources/session-work.js').SessionWorkList => ({ state: 'unavailable' as const, sampledAt: Date.now(), scope: 'current-host' as const, defaultIncluded: true as const, total: null, excludedTotal: null, internalTotal: null, items: [], hasMore: false, error: 'session_work_unavailable' as const })) } : {}),
         admissions: page, admissionsTotal: plans.length, pendingPlans: plans.filter(row => row.state === 'pending').length, ...(offset + page.length < plans.length ? { admissionsNext: page.at(-1)!.planId } : {}), pendingApprovals: Number(store.db.prepare("SELECT COUNT(*) n FROM approval WHERE state='pending'").get()?.n ?? 0) }
     },
@@ -133,6 +164,10 @@ export function createWorkspaceRuntime(store: Store, config: Config, policy: Pol
         })
         ingress.journal.update(input.requestId, { stage: 'rejected' })
       }
+      if (result.state === 'consumed' || result.state === 'approved') {
+        const workItem = registerApprovedWorkItem(result)
+        return workItem ? { ...result, workItem } : result
+      }
       return result
     },
     async reviseAdmission(input: { epoch: string; requestId: string; planId: string; fingerprint: string; patch: Record<string, unknown> }) {
@@ -155,7 +190,11 @@ export function createWorkspaceRuntime(store: Store, config: Config, policy: Pol
       // Existing typed legacy Source inputs use their own thread; no global chat takeover.
     },
     async recover() {
-      await ingress.recover(); admission.recover()
+      await ingress.recover()
+      const recovered = new Map(admission.recover().map(receipt => [receipt.planId, receipt]))
+      for (const plan of admission.list(current.epoch)) {
+        if (plan.state === 'consumed' || plan.state === 'approved') registerApprovedWorkItem(recovered.get(plan.planId) ?? plan)
+      }
       // Terminal plan cleanup is local bookkeeping across all owned epochs, never old work execution.
       for (const plan of admission.list().filter(row => ['rejected', 'expired'].includes(row.state))) {
         const record = ingress.journal.read(plan.requestId)

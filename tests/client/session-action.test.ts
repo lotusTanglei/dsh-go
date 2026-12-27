@@ -415,7 +415,7 @@ describe('G2 independent blocked text action UI contracts', () => {
     const keys = Object.keys(languages[0]).filter(key => key.startsWith('wSessionAction'))
     expect(keys.length).toBeGreaterThan(20)
     for (const key of keys) for (const locale of languages) expect(locale[key]).toBeTruthy()
-    expect(languages[0].wSessionActionBoundary).toContain('不代表 R1 已完成'); expect(languages[1].wSessionActionBoundary).toContain('does not complete R1')
+    expect(languages[0].wSessionActionBoundary).toContain('不能执行、停止或批准操作'); expect(languages[1].wSessionActionBoundary).toContain('Cannot execute, stop or approve actions')
     expect(languages[0].wSessionActionNotFound).toContain('不证明'); expect(languages[1].wSessionActionNotFound).toContain('does not prove')
   })
 })

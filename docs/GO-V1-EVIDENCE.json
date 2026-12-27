@@ -1,0 +1,1015 @@
+{
+  "schema": "go-v1-evidence/1",
+  "scope": "v1",
+  "candidate": {
+    "id": "8b0f3a7d7a3ca70055f56b4d116440ee6065d33b2b359f054fe6d704eb0b0495",
+    "version": "0.1.0",
+    "hostVersion": "0.3.0-rc.5"
+  },
+  "boundaries": {
+    "post": [
+      {
+        "id": "G3-06",
+        "status": "post",
+        "entry": false
+      },
+      {
+        "id": "G3-07",
+        "status": "post",
+        "entry": false
+      }
+    ],
+    "nonGoal": [
+      {
+        "id": "G3-01",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G3-02",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G3-03",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G3-04",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G3-05",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G3-08",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G4-01",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G4-02",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G4-03",
+        "status": "non-goal",
+        "entry": false
+      },
+      {
+        "id": "G4-04",
+        "status": "non-goal",
+        "entry": false
+      }
+    ]
+  },
+  "matrix": [
+    {
+      "id": "G0-01",
+      "title": "总控对话（已评审）",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺在当前 Host 从会话定位、项目详情返回总控后，保留草稿且只读提问未产生动作的实测。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/go-shell-flows.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/go-shell-flows.test.ts",
+        "title": "starts in coordinator chat, with only Decisions open and a navigation-only rail",
+        "limit": "默认总控聊天，侧栏只导航"
+      }
+    },
+    {
+      "id": "G0-02",
+      "title": "统一工作项",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "已有 SQLite 登记、撤重复与已确认投递关联测试；缺同一实际目标的连续确认与恢复点验。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/work-items-runtime.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/work-items-runtime.test.ts",
+        "title": "registers only after explicit confirmation through the runtime seam",
+        "limit": "只有显式确认才登记"
+      }
+    },
+    {
+      "id": "G0-03",
+      "title": "理解意图与定位目标",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实模型问答、同名目标消歧与目标复核记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/stage-locate.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/stage-locate.test.ts",
+        "title": "parses \"问某事进展\" into a progress intent and falls back to the existing factRevision evidence",
+        "limit": "进度问题识别为查询并回到已有证据"
+      }
+    },
+    {
+      "id": "G0-04",
+      "title": "单一草稿",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺编辑草稿、图片、切换工作区返回及重启后草稿一致的操作记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/composer-state.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/composer-state.test.ts",
+        "title": "preserves the exact pending recovery payload and task target rather than converting it to a new plan",
+        "limit": "恢复待核原载荷和目标，不改成新计划"
+      }
+    },
+    {
+      "id": "G0-05",
+      "title": "动作预览与确认",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺当前 Host 的目标预览、取消与最后确认事实核验截图和回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/delivery-confirmation.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/delivery-confirmation.test.ts",
+        "title": "prepares exactly one bound payload and shows the confirmation card with confirm and cancel buttons",
+        "limit": "预览绑定一次准备请求"
+      }
+    },
+    {
+      "id": "G0-06",
+      "title": "回执时间线",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺当前候选的真实请求、回执与界面时间线核对。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/client/delivery-confirmation.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not treat a non-durable Host flush as acceptance, then reconciles the committed message from evidence",
+        "limit": "不把未落盘结果误报为接收"
+      }
+    },
+    {
+      "id": "G0-07",
+      "title": "重启恢复",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺受控重启后确认、派工及回执恢复且不重试真实动作的证据。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/deliveries.test.ts",
+        "tests/workspace/work-items.test.ts",
+        "tests/workspace/work-items-runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/deliveries.test.ts",
+        "title": "retains dispatch_unknown across restart without retrying an execution",
+        "limit": "重启保留未知且不重发"
+      }
+    },
+    {
+      "id": "G0-08",
+      "title": "三栏工作台",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺桌面三栏、窄窗与对话草稿保留的真人点验截图。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/workspace-layout.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/workspace-layout.test.ts",
+        "title": "uses a left menu, main topbar, separate rail and visible safety disclosures",
+        "limit": "布局与安全提示的代码约束"
+      }
+    },
+    {
+      "id": "G0-09",
+      "title": "项目视图",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地覆盖同名项目、项目及会话跨页定位和光标变更拒绝；仍缺真实宿主的项目汇集、撤权及真人操作证据。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/go-projects.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/sources/session-work.test.ts",
+        "tests/panel/session-work.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "retains project identity across renames and refreshes facts only under the matching catalog revision",
+        "limit": "重命名后关联身份不变"
+      }
+    },
+    {
+      "id": "G0-10",
+      "title": "任务列表",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺目标机任务列表分页、跨工作区不可见、用户验收后状态变化记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/go-projects.test.ts",
+        "tests/client/desk-model.test.ts",
+        "tests/workspace/work-item-views.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "searches confirmed objectives and opens evidence without dispatching or navigating on a stale result",
+        "limit": "查已确认目标且不会顺便执行"
+      }
+    },
+    {
+      "id": "G0-11",
+      "title": "全局搜索",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地已验证跨项目、已确认任务和会话搜索：同名 ID 跳转、仅纳入范围、延迟应答、查询换页和中途撤权。缺真实 DSH 搜索与草稿往返的真人记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/go-projects.test.ts",
+        "tests/workspace/work-item-views.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "tests/sources/session-work.test.ts",
+        "tests/panel/session-work.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "searches separate DSH project and session groups with authoritative IDs, retaining the draft and fencing stale clicks",
+        "limit": "项目与会话独立搜索并保留草稿"
+      }
+    },
+    {
+      "id": "G0-12",
+      "title": "任务详情",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺用户从目标、报告回到来源任务，核对产物与受阻原因的真实点验。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/work-item-views.test.ts",
+        "tests/client/detail-readability.test.ts",
+        "tests/client/go-projects.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/work-item-views.test.ts",
+        "title": "lists only exact owner-scoped consumed admission lineage and derives terminal state from Ticket",
+        "limit": "只显示本人授权的真实登记链及源状态"
+      }
+    },
+    {
+      "id": "G0-13",
+      "title": "待我决定",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "投递确认、审批和报告验收自动化覆盖不同授权；缺本人在同候选处理与返回的证据。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/go-shell-flows.test.ts",
+        "tests/client/go-decisions.test.ts",
+        "tests/client/ticket-review.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/go-shell-flows.test.ts",
+        "title": "revalidates exact project, scope and fact before opening target questions without retargeting drafts",
+        "limit": "待答操作先重查项目、范围与最新事实"
+      }
+    },
+    {
+      "id": "G0-14",
+      "title": "产物归集",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "受控目录的声明文件在登记和重读时均检查身份、摘要、单链接、PNG 结构与像素数据。缺同一真实本机 Agent 交付文件、图片与报告的来源凭证。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/local-outputs.test.ts",
+        "tests/client/artifact.test.ts",
+        "tests/workspace/work-item-views.test.ts",
+        "tests/workspace/worker-isolation.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/client/go-projects.test.ts",
+        "tests/workspace/image-bytes.test.ts",
+        "tests/workspace/images.test.ts",
+        "tests/client/pages.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/local-outputs.test.ts",
+        "title": "accepts only declared regular files, revokes on same-content replacement and never falls back to the report path",
+        "limit": "只登记声明的文件，替换后撤销"
+      }
+    },
+    {
+      "id": "G0-15",
+      "title": "查看产物与追溯来源",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地验证了不越权读取、折叠取消、撤权后丢弃迟到响应、解码失败说明与回到来源任务；缺真人在同一候选真实项目的只读点验及草稿往返回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/go-projects.test.ts",
+        "tests/client/artifact.test.ts",
+        "tests/workspace/local-outputs.test.ts",
+        "tests/workspace/worker-isolation.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/workspace/image-bytes.test.ts",
+        "tests/workspace/images.test.ts",
+        "tests/client/pages.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/go-projects.test.ts",
+        "title": "clears artifacts on collapse, scope change and failed PNG decode without losing the source ticket",
+        "limit": "关闭、撤权、图片解码失败清理，保留来源"
+      }
+    },
+    {
+      "id": "G0-16",
+      "title": "窄窗与键盘操作",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真人窄窗、键盘焦点、抽屉关闭和操作后草稿保留记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/workspace-layout.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/workspace-layout.test.ts",
+        "title": "uses an ordinary main-region work detail while preserving transient review isolation and focus return",
+        "limit": "布局与焦点归还的代码约束，非真人键盘测试"
+      }
+    },
+    {
+      "id": "G1-01",
+      "title": "发现已有会话",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实 Host 可见与不可见会话清单对照，以及同名会话保持独立的证据。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/sources/session-work.test.ts",
+        "tests/sources/session.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/sources/session-work.test.ts",
+        "title": "searches project and session identities with revision-bound windows, no private, excluded or internal data",
+        "limit": "检索按版本和稳定 ID 分页"
+      }
+    },
+    {
+      "id": "G1-02",
+      "title": "管理范围",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实偏好重启、撤销与恢复范围不唤醒、不投递的观察。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/scope-preferences.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/scope-preferences.test.ts",
+        "title": "copies arrays at both boundaries so caller mutation cannot silently change durable exclusions or version",
+        "limit": "排除集防止调用方修改，不等于真实恢复"
+      }
+    },
+    {
+      "id": "G1-03",
+      "title": "继续会话",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地继续操作验证原消息 ID 只在同一会话日志内生效；缺真实宿主原上下文继续的回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "scripts/release-check.test.mjs"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not accept a matching message ID from another session on continue or on original-ID reconciliation",
+        "limit": "继续操作拒绝错会话快照"
+      }
+    },
+    {
+      "id": "G1-04",
+      "title": "补充信息",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地补充操作验证消息与来源会话一致、无错投和重投；缺真实同一目标补充的回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/panel/delivery.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not accept a matching message ID from another session on supplement or on original-ID reconciliation",
+        "limit": "补充操作拒绝错会话快照"
+      }
+    },
+    {
+      "id": "G1-05",
+      "title": "纠偏",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地纠偏拒绝同消息号但错会话的快照；缺真实活跃会话按纠偏而非普通消息接收的回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not accept a matching message ID from another session on steer or on original-ID reconciliation",
+        "limit": "纠偏拒绝错会话快照"
+      }
+    },
+    {
+      "id": "G1-06",
+      "title": "附图投递",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地已验证多张图片上传中途换模型、换实例或撤权会停止后续上传和投递。缺真实模型视觉能力核验、原图摘要与到达同目标的图片块回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/images.test.ts",
+        "tests/panel/delivery.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "scripts/release-check.test.mjs"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not inject confirmed images or upload another after model-switch during Host storage",
+        "limit": "上传中模型改变，阻止进一步上传和发送"
+      }
+    },
+    {
+      "id": "G1-07",
+      "title": "唤醒未运行的会话",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实冷会话经确认按原身份和模型唤醒的回执及拒绝反例。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "wakes a cold target once, then rechecks the woken current model and delivers the image blocks",
+        "limit": "仅唤醒一次并检查目标模型"
+      }
+    },
+    {
+      "id": "G1-08",
+      "title": "停止会话",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地回归已阻止停止前读失败、错会话、换实例及撤权，并拒绝旧中断冒认当前停止。缺真实目标中止与复查原回执的记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/deliveries.test.ts",
+        "scripts/release-check.test.mjs"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not cancel when pre-cancel identity or membership changes: revoked",
+        "limit": "停止前若撤权则不调用取消"
+      }
+    },
+    {
+      "id": "G1-09",
+      "title": "执行前复核",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地验证确认后撤权、换实例、目标句柄异会话即阻断，缺同候选真实目标范围变化、执行前重新核对的 Host 证据。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/adversarial.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not dispatch through a foreign session handle in the right Agent slot",
+        "limit": "实例与会话不一致不能投递"
+      }
+    },
+    {
+      "id": "G1-10",
+      "title": "查看投递结果",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地不把错误会话快照视为已接收，也不把已接收当作已执行或已完成；缺真实投递、执行、验收回执分层比对。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/client/delivery-confirmation.test.ts",
+        "tests/workspace/deliveries.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "does not treat a non-durable Host flush as acceptance, then reconciles the committed message from evidence",
+        "limit": "区分状态未知、已接收、尚无完成证明"
+      }
+    },
+    {
+      "id": "G1-11",
+      "title": "核对未知请求",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地确认未知结果仅按原消息与会话核对，无第二次投递或唤醒。缺真实丢回执、重启及原请求核对的记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/deliveries.test.ts",
+        "tests/panel/delivery.test.ts",
+        "tests/workspace/runtime.test.ts",
+        "scripts/release-check.test.mjs"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/deliveries.test.ts",
+        "title": "keeps an unresolved Host call as dispatch_unknown, never resends and stays unknown across a real SQLite reopen",
+        "limit": "未知跨重启只核对原请求，不重发"
+      }
+    },
+    {
+      "id": "G1-12",
+      "title": "打开原始会话",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "同名来源的身份消歧不证明跳回成功。缺本人实际打开正确原会话、返回保留草稿及无法打开时有明确原因的点验。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/session-work.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/session-work.test.ts",
+        "title": "distinguishes same-title included sessions in source management without turning identities into headlines",
+        "limit": "仅同名会话身份消歧，不证明能跳回正确原会话"
+      }
+    },
+    {
+      "id": "G1-13",
+      "title": "回答会话问题",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺当前 Host 仍可答的真实问题和回答后不替代工具审批的观察。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/session-decisions.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/session-decisions.test.ts",
+        "title": "reconciles a settled answer after its own settlement changes the question snapshot, using only exact scope and evidence",
+        "limit": "答复导致事实变化后按原问题核对"
+      }
+    },
+    {
+      "id": "G2-01",
+      "title": "生成任务计划",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "已验证简报字段，未核实新目标形成有序步骤、明确预期产物及风险清单；缺真实计划和本人逐项核对。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/engine/brief-report.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/engine/brief-report.test.ts",
+        "title": "generates and validates all TicketBrief fields",
+        "limit": "仅证明既有简报结构，未证明多步计划、预期产物和风险齐全"
+      }
+    },
+    {
+      "id": "G2-02",
+      "title": "确认任务计划",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺本人修改、重新确认并安全启动一次真实计划的回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/workspace/admission.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "makes stale-tab plans and expired confirmations fail closed without admitting a different plan",
+        "limit": "拒绝旧页面计划和失效确认"
+      }
+    },
+    {
+      "id": "G2-03",
+      "title": "本机受限执行",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本机副本与隔离负例不等于真实 Agent；缺当前执行身份与权限范围的运行回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/worker-isolation.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/worker-isolation.test.ts",
+        "title": "confines go_bash, denies ended Assignment tools, and requires owner review after report_result",
+        "limit": "受管工作副本拒绝越界和终止派工工具使用"
+      }
+    },
+    {
+      "id": "G2-04",
+      "title": "结构化报告",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺实际派工的结构化报告，需核对真实来源、未完成项、风险和版本。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/engine/brief-report.test.ts",
+        "scripts/release-check.test.mjs"
+      ],
+      "testAnchor": {
+        "source": "tests/engine/brief-report.test.ts",
+        "title": "requires every report field and maps acceptance ids exactly",
+        "limit": "报告字段必填且验收编号逐一对应"
+      }
+    },
+    {
+      "id": "G2-05",
+      "title": "用户验收",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺本人按真实报告版本选择退回、补充或接受的记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/client/ticket-review.test.ts",
+        "tests/panel/routes.test.ts",
+        "scripts/release-check.test.mjs"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "allows only the owner to accept the exact persisted report after restart, once",
+        "limit": "重启后仅本人可接受准确版本，且只接受一次"
+      }
+    },
+    {
+      "id": "G2-06",
+      "title": "停止与恢复执行",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地覆盖停止和待审批时禁止恢复；缺同一执行安全恢复、不重复派工及旧结果失效的真实往返。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/runtime-integration.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/runtime-integration.test.ts",
+        "title": "does not resume an active Worker while another approval is pending",
+        "limit": "有待批风险请求时不恢复，不证明成功恢复路径"
+      }
+    },
+    {
+      "id": "G2-07",
+      "title": "单 Agent 派工",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实执行身份和派工日志，证明同工作项只启动一个本机 Agent。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/worker-isolation.test.ts",
+        "tests/closeout/concurrency.test.ts",
+        "tests/workspace/runtime.test.ts",
+        "scripts/release-check.test.mjs"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/worker-isolation.test.ts",
+        "title": "honors capacity and coalesces two starts for one open ticket while copies are preparing",
+        "limit": "同一任务两次启动合并"
+      }
+    },
+    {
+      "id": "G2-08",
+      "title": "显示排队和阻断原因",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地只核实简报引用执行阻断；缺真实排队、授权原因和界面指引点验。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/briefing.test.ts",
+        "tests/client/desk-model.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/briefing.test.ts",
+        "title": "reuses board anomalies and execution blockers without offering actions or inventing running progress",
+        "limit": "只验证简报复用堵点，不证明完整队列 UI"
+      }
+    },
+    {
+      "id": "G2-09",
+      "title": "补充正在执行的任务",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "已验证共享线程按原任务投递补充；缺真人修改范围后重新确认、同一次执行接收且权限未扩大的记录。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/adversarial.test.ts",
+        "tests/workspace/commands.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/adversarial.test.ts",
+        "title": "routes a B supplement and its durable disposition to B, never the older shared-thread subscription A",
+        "limit": "共享线程有多个订阅者时补充指向原任务，不串单"
+      }
+    },
+    {
+      "id": "G2-10",
+      "title": "按动作进行风险审批",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实风险请求、审批人与同一动作回执，以及旧审批不能复用的证据。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/panel/routes.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/panel/routes.test.ts",
+        "title": "performs approval transition with reason, CAS and audit, then rejects replay",
+        "limit": "按动作和原因审批、写入审计并拒绝重放"
+      }
+    },
+    {
+      "id": "G2-11",
+      "title": "执行异常提醒",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实任务失败或超时的提醒、可恢复选项和不重复派工核对。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/engine/watchdog.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/engine/watchdog.test.ts",
+        "title": "finishes stall nudge → cancel → escalate once, including after state recovery",
+        "limit": "卡住后提醒、取消和升级，恢复后不重复"
+      }
+    },
+    {
+      "id": "G2-12",
+      "title": "从会话派生新任务",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "只验证停止后复制要求到新草稿。会话来源未随派工请求持久传递，缺授权上下文、新确认及从产物回溯原会话的实证。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/delivery-confirmation.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/delivery-confirmation.test.ts",
+        "title": "new-task entry from an interrupted stop copies the requirement and never sends a session recreateFrom",
+        "limit": "原会话停止后另开独立草稿；非完整来源追溯"
+      }
+    },
+    {
+      "id": "GB-01",
+      "title": "模型与阶段设置",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺真实配置核对、阶段路由生效且不改变既有会话模型的测试回执。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/client/go-settings.test.ts",
+        "tests/workspace/stage-models.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/client/go-settings.test.ts",
+        "title": "edits provider/model/effort and one override, sending exact CAS configuration only on save",
+        "limit": "全局配置与阶段覆盖按版本保存"
+      }
+    },
+    {
+      "id": "GB-02",
+      "title": "环境与健康检查",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺目标宿主权限、执行位置、能力不可用与健康状态一致性的现场点验。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/workspace/runtime.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/client/go-settings.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/workspace/runtime.test.ts",
+        "title": "exposes interface availability and only public DSH package metadata, never Host grant or human verification",
+        "limit": "健康项只披露公开能力，不推断授权"
+      }
+    },
+    {
+      "id": "GB-03",
+      "title": "本地记录与审计",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺对真实请求、审批、派工、结果和界面脱敏关联号的一致性核对。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/store/hardening.test.ts",
+        "tests/panel/routes.test.ts",
+        "tests/workspace/runtime.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/store/hardening.test.ts",
+        "title": "keeps schema-versioned JSON strict and preserves hash/cost fields under redaction",
+        "limit": "检查脱敏与保留必要摘要，不代替实机审计"
+      }
+    },
+    {
+      "id": "GB-04",
+      "title": "DSH 版本兼容",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "本地只做安装版预检和入口加载；缺真实 Host 加载、执行、会话与审批回执，禁止引擎豁免。",
+      "evidence": [],
+      "relatedTests": [
+        "tests/plugin.test.ts",
+        "scripts/release-check.test.mjs",
+        "tests/workspace/worker-isolation.test.ts"
+      ],
+      "testAnchor": {
+        "source": "tests/plugin.test.ts",
+        "title": "loads through actual Cordis with optional sibling services present=false",
+        "limit": "在依赖缺失下加载的测试，不是安装版激活"
+      }
+    },
+    {
+      "id": "GB-05",
+      "title": "真实场景验收",
+      "status": "blocked",
+      "hostVersion": null,
+      "recordedAt": null,
+      "owner": null,
+      "blockedReason": "缺同一候选的真实 Host、本机 Agent 往返、真人视觉与点击回执。",
+      "evidence": [],
+      "relatedTests": [
+        "scripts/release-check.test.mjs"
+      ]
+    }
+  ],
+  "receipts": {
+    "hostCompatibility": {
+      "status": "missing",
+      "explicit": false
+    },
+    "humanVisual": {
+      "status": "missing",
+      "explicit": false
+    }
+  },
+  "checks": {
+    "typecheck": {
+      "status": "pass",
+      "exitCode": 0,
+      "command": "pnpm -s typecheck",
+      "explicit": true,
+      "outputRef": "docs/GO-V1-CHECKS.json#typecheck"
+    },
+    "build": {
+      "status": "pass",
+      "exitCode": 0,
+      "command": "pnpm -s build",
+      "explicit": true,
+      "outputRef": "docs/GO-V1-CHECKS.json#build"
+    },
+    "test": {
+      "status": "pass",
+      "exitCode": 0,
+      "command": "pnpm -s test",
+      "explicit": true,
+      "outputRef": "docs/GO-V1-CHECKS.json#test"
+    },
+    "pack": {
+      "status": "pass",
+      "exitCode": 0,
+      "command": "npm pack --dry-run --json --ignore-scripts",
+      "explicit": true,
+      "outputRef": "docs/GO-V1-CHECKS.json#pack"
+    }
+  }
+}

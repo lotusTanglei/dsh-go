@@ -172,6 +172,20 @@ describe('POST /delivery: one HTTP seam for pre-delivery confirmation', () => {
 
 
 describe('POST /delivery action=dispatch: one confirmed live control call over the same HTTP seam', () => {
+  it('returns no dispatch receipt for an unfenced original request and never calls Host dispatch', async () => {
+    const f = deliveryFixture(), input = f.input(), { epoch, requestId, confirmationId } = input
+    const query = { action: 'status', epoch, requestId, confirmationId }
+    await f.post('delivery', { action: 'prepare', ...input }); await f.post('delivery', { action: 'confirm', ...input })
+    const rows = f.store.repos.side_effect.all()
+    expect(await f.post('delivery', query)).toMatchObject({ status: 404, code: 'delivery_dispatch_not_found' })
+    expect(await f.post('delivery', { ...query, requestId: randomUUID() })).toMatchObject({ status: 409, code: 'delivery_request_conflict' })
+    expect(await f.post('delivery', { ...query, requestId: null })).toMatchObject({ status: 400, code: 'invalid_input' })
+    expect(await f.post('delivery', { ...query, text: input.text, images: input.images })).toMatchObject({ status: 400, code: 'invalid_input' })
+    expect((await f.post('delivery', { action: 'status', epoch, confirmationId })).data).toMatchObject({ state: 'confirmed', delivered: false })
+    expect(f.store.repos.side_effect.all()).toEqual(rows)
+    expect(f.state.calls).toEqual([])
+  })
+
   it('reports only accepted/dispatch_unknown/blocked target evidence, never body text or completion', async () => {
     const f = deliveryFixture(), input = f.input({ text: 'PRIVATE DISPATCH BODY — exact' })
     await f.post('delivery', { action: 'prepare', ...input }); await f.post('delivery', { action: 'confirm', ...input })
@@ -202,7 +216,13 @@ describe('POST /delivery action=dispatch: one confirmed live control call over t
     const unknown = await second.post('delivery', { action: 'dispatch', ...other })
     expect(unknown.status).toBe(200)
     expect(unknown.data).toMatchObject({ state: 'dispatch_unknown', accepted: false, delivered: false, executed: null, completed: null, disposition: 'reconcile-only', code: 'delivery_dispatch_unknown' })
-    expect(await second.post('delivery', { action: 'dispatch', ...other })).toEqual(unknown)
+    const query = { action: 'status', epoch: other.epoch, requestId: other.requestId, confirmationId: other.confirmationId }
+    expect(await second.post('delivery', query)).toEqual(unknown)
+    second.state.evidence = record => ({ dispatchId: record.dispatchId, confirmationId: record.confirmationId, sessionId: record.target.sessionId, digest: record.digest, messageId: record.messageId, durable: true, accepted: true })
+    const accepted = await second.post('delivery', query)
+    expect(accepted.status).toBe(200)
+    expect(accepted.data).toMatchObject({ requestId: other.requestId, confirmationId: other.confirmationId, dispatchId: unknown.data.dispatchId,
+      messageId: unknown.data.messageId, state: 'accepted', accepted: true, completed: null, executed: null, seq: 3 })
     expect(second.state.calls).toHaveLength(1)
   })
 
@@ -231,10 +251,11 @@ describe('POST /delivery action=dispatch: one confirmed live control call over t
     const store = storeFixture(), epoch = bindWorkspace(store, 'delivery-forged-fixture').current.epoch
     const dispatchId = randomUUID(), digestValue = digest(['d'])
     const input = { epoch, requestId: randomUUID(), confirmationId: randomUUID(), operation: 'steer', text: 'Exact', target: { sessionId: 'session-target', scopeRevision: digest(['s']), factRevision: digest(['f']) }, images: [] }
+    const query = { action: 'status', epoch, requestId: input.requestId, confirmationId: input.confirmationId }
     const base = () => ({ version: 1, epoch: input.epoch, dispatchId, messageId: `go:${dispatchId}`, confirmationId: input.confirmationId, requestId: input.requestId, operation: input.operation,
       target: { sessionId: 'session-target', scopeRevision: digest(['s']), factRevision: digest(['f']), project: { kind: 'project', key: 'p' } },
       digest: digestValue, bodyBytes: 3, images: [], seq: 2, at: 1, updatedAt: 2, state: 'accepted', durable: true, humanConfirmed: true,
-      delivered: true, accepted: true, executed: null, completed: null, disposition: 'target-durable-receipt', woke: false })
+      delivered: true, accepted: true, interrupted: false, executed: null, completed: null, disposition: 'target-durable-receipt', woke: false })
     const post = routesFixture({ delivery: async () => ({ ...base(),
       target: { sessionId: 'session-target', scopeRevision: digest(['s']), factRevision: digest(['f']), project: { kind: 'project', key: 'p', path: '/hidden' }, url: 'https://hidden.invalid' },
       executed: true, completed: true, code: 'ok', text: 'PRIVATE TEXT', raw: 'hidden' }) })
@@ -243,12 +264,14 @@ describe('POST /delivery action=dispatch: one confirmed live control call over t
     expect(result.data).toMatchObject({ state: 'accepted', accepted: true, executed: null, completed: null, disposition: 'target-durable-receipt', delivered: true })
     expect(result.data.target).toEqual({ sessionId: 'session-target', scopeRevision: digest(['s']), factRevision: digest(['f']), project: { kind: 'project', key: 'p' } })
     expect(JSON.stringify(result.data)).not.toContain('PRIVATE TEXT'); expect(JSON.stringify(result.data)).not.toContain('hidden')
+    expect(await post('delivery', query)).toEqual(result)
     for (const forged of [
       { state: 'dispatching' }, { state: 'accepted', accepted: false }, { state: 'accepted', dispatchId: 'https://evil' }, { state: 'accepted', messageId: 'go:not-the-id' },
       { state: 'accepted', confirmationId: randomUUID() }, { state: 'accepted', requestId: randomUUID() }, { state: 'accepted', epoch: 'other-epoch' }, { state: 'accepted', delivered: false },
     ]) {
       const port = routesFixture({ delivery: async () => Object.assign({}, base(), forged) })
       expect((await port('delivery', { action: 'dispatch', ...input })).status, JSON.stringify(forged)).toBe(503)
+      expect((await port('delivery', query)).status, JSON.stringify(forged)).toBe(503)
     }
   })
 describe('POST /delivery operation=stop: real interruption receipt over the same HTTP seam', () => {
@@ -323,7 +346,13 @@ describe('POST /delivery operation=stop: real interruption receipt over the same
     const unknown = await lost.post('delivery', { action: 'dispatch', ...lostInput })
     expect(unknown.data).toMatchObject({ state: 'dispatch_unknown', accepted: false, interrupted: false, executed: null, completed: null, disposition: 'reconcile-only' })
     expect(unknown.data.messageId).toBeUndefined()
-    expect(await lost.post('delivery', { action: 'dispatch', ...lostInput })).toEqual(unknown)
+    const query = { action: 'status', epoch: lostInput.epoch, requestId: lostInput.requestId, confirmationId: lostInput.confirmationId }
+    expect(await lost.post('delivery', query)).toEqual(unknown)
+    lost.state.evidence = record => ({ dispatchId: record.dispatchId, confirmationId: record.confirmationId, sessionId: record.target.sessionId, digest: record.digest, durable: true, interrupted: true, stopEvidence: 'cancel-accepted' })
+    const stopped = await lost.post('delivery', query)
+    expect(stopped.status).toBe(200)
+    expect(stopped.data).toMatchObject({ dispatchId: unknown.data.dispatchId, operation: 'stop', state: 'interrupted', stopEvidence: 'cancel-accepted', accepted: false, completed: null, woke: false, seq: 3 })
+    expect(stopped.data.messageId).toBeUndefined()
     expect(lost.state.calls).toHaveLength(1)
   })
 })
@@ -339,7 +368,7 @@ describe('cold wake evidence over the HTTP seam', () => {
     const receipt = (extra: any = {}) => ({ version: 1, epoch: input.epoch, dispatchId, messageId: `go:${dispatchId}`, confirmationId: input.confirmationId, requestId: input.requestId, operation: input.operation,
       target: { sessionId: 'session-target', scopeRevision: digest(['s']), factRevision: digest(['f']), project: { kind: 'project', key: 'p' } },
       digest: digestValue, bodyBytes: 3, images: [], seq: 2, at: 1, updatedAt: 2, state: 'accepted', durable: true, humanConfirmed: true,
-      delivered: true, accepted: true, executed: null, completed: null, disposition: 'target-durable-receipt', woke: true, wake, ...extra })
+      delivered: true, accepted: true, interrupted: false, executed: null, completed: null, disposition: 'target-durable-receipt', woke: true, wake, ...extra })
     return { store, epoch, input, wake, receipt }
   }
   it('projects exact cold→live evidence without hidden fields or a completion claim', async () => {

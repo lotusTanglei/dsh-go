@@ -21,22 +21,12 @@
     "./router": "./lib/p2/router.js",
     "./worker": "./lib/p2/worker.js",
     "./watchdog": "./lib/p2/watchdog.js",
-    "./p2-real-run": "./probes/p2-real-run.cjs",
-    "./final-runtime-probe": "./probes/final-runtime.cjs",
-    "./p4-live-probe": "./probes/p4-live.cjs",
-    "./closeout-a-probe": "./probes/closeout/a-live.cjs",
-    "./closeout-b-probe": "./probes/closeout/b-live.cjs",
-    "./kanban-s1-probe": "./probes/kanban/s1-host.cjs",
-    "./kanban-s3-probe": "./probes/kanban/s3-host.cjs",
-    "./kanban-s4-probe": "./probes/kanban/s4-host.cjs",
-    "./session-work-probe": "./probes/kanban/session-work-host.cjs",
-    "./kanban-indirect-probe": "./probes/kanban/s0-indirect.cjs",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
   "engines": {
     "node": ">=24.0.0",
-    "dsh": ">=0.2.2-rc.3 <0.3.0"
+    "dsh": ">=0.2.2-rc.3 <0.3.0 || >=0.4.0-alpha.1 <0.5.0"
   },
   "dsh": {
     "bundle": {
@@ -58,6 +48,14 @@
     "locale",
     "icon.svg",
     "README.md",
+    "docs/GO-GREENFIELD-SPEC.md",
+    "docs/GO-V1-TASKS.md",
+    "docs/SCOPE-V1.md",
+    "docs/VERIFY-V1.md",
+    "docs/WORKER-ISOLATION.md",
+    "docs/001-domain.md",
+    "docs/002-architecture.md",
+    "docs/005-security-budget.md",
     "probes/worker-isolation",
     "docs/KANBAN-SESSION-COVERAGE.md",
     "docs/KANBAN-TASK-FIRST.md",
@@ -66,12 +64,15 @@
     "docs/GO-IMAGE-LIFECYCLE.md",
     "docs/GO-STAGE-MODELS.md",
     "docs/GO-DECISIONS.md",
-    "docs/GO-CONFIG-MUTATIONS.md"
+    "docs/GO-CONFIG-MUTATIONS.md",
+    "docs/GO-SESSION-READ.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run",
-    "build": "tsc -p tsconfig.build.json && node scripts/build-client.mjs"
+    "test": "vitest run && node --test tests/domain-bare.test.mjs scripts/release-check.test.mjs",
+    "build": "tsc -p tsconfig.build.json && node scripts/build-client.mjs",
+    "pack:check": "npm pack --dry-run --json --ignore-scripts",
+    "release-check": "node scripts/release-check.mjs"
   },
   "devDependencies": {
     "typescript": "5.9.3",

@@ -25,7 +25,7 @@ describe('P1 package boundaries', () => {
     const p = JSON.parse(readFileSync('package.json', 'utf8')) as Record<string, any>
     expect(p.dsh.bundle.patch).toBe('./cordis.patch.yml')
     expect(p.dsh.client.platform).toBe('web')
-    expect(p.engines.dsh).toBe('>=0.2.2-rc.3 <0.3.0')
+    expect(p.engines.dsh).toBe('>=0.2.2-rc.3 <0.3.0 || >=0.4.0-alpha.1 <0.5.0')
     expect(Object.keys(p.dependencies ?? {}).some(name => name.startsWith('@deepseek-ai/'))).toBe(false)
     expect(Object.keys(p.devDependencies).some(name => name.startsWith('@deepseek-ai/'))).toBe(false)
   })

@@ -5,7 +5,7 @@ import { createGoProjects } from './go-projects.js'
 
 /** Serialized by the client builder. Every runtime helper is local or explicitly supplied. */
 
-export function createWorkspacePage(React: any, request: (path: string, body?: any, signal?: any) => Promise<any>, t: any, css: string, deskState = deriveDeskState, settingsFactory = createGoSettings, decisionsFactory = createGoDecisions, projectsFactory = createGoProjects) {
+export function createWorkspacePage(React: any, request: (path: string, body?: any, signal?: any) => Promise<any>, t: any, css: string, deskState = deriveDeskState, settingsFactory = createGoSettings, decisionsFactory: any = createGoDecisions, projectsFactory = createGoProjects) {
   const h = React.createElement
   /**
    * Safe Markdown subset for durable coordinator replies: bold, inline code,
@@ -68,12 +68,12 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const fallback = { view: 'chat' }
     if (typeof hash !== 'string' || !hash.startsWith('#go/') || hash.length > 1800) return fallback
     try {
-      const [path, query = ''] = hash.slice(4).split('?'), params = new URLSearchParams(query), view = path === 'inbox' ? 'decisions-home' : path === 'works' ? 'board' : path
+      const [path, query = ''] = hash.slice(4).split('?'), params = new URLSearchParams(query), view = path === 'inbox' ? 'decisions-home' : path === 'works' ? 'board' : path === 'overview' ? 'chat' : path
       if ([...params.keys()].some(key => !['id', 'project', 'session', 'tab'].includes(key) || params.getAll(key).length !== 1)) return fallback
-      if (!['overview', 'projects', 'chat', 'decisions-home', 'board', 'ticket', ...routeSystem].includes(view!)) return fallback
+      if (!['projects', 'chat', 'decisions-home', 'board', 'ticket', ...routeSystem].includes(view!)) return fallback
       const id = params.get('id'), projectKey = params.get('project'), sessionId = params.get('session'), tab = params.get('tab')
       if (view === 'ticket') return id && routeId(id) ? { view, id, tab: ['overview', 'timeline', 'approvals', 'results'].includes(tab || '') ? tab! : 'overview' } : fallback
-      if (view === 'decisions-home' && id && /^(plan|approval|session):/.test(id) && routeId(id.slice(id.indexOf(':') + 1))) return { view, id }
+      if (view === 'decisions-home' && id && /^(plan|approval|session|ticket-review):/.test(id) && routeId(id.slice(id.indexOf(':') + 1))) return { view, id }
       if (view === 'decisions' && id && routeId(id)) return { view, id }
       if (view === 'projects') {
         const projectValid = !!projectKey && (['unassigned', 'unknown'].includes(projectKey) || projectKey.startsWith('project:') && routeId(projectKey.slice(8)))
@@ -93,6 +93,13 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
   }
   const names: Record<string, string> = { open: 'Pending', pending: 'Pending', running: 'Running', waiting: 'Waiting', waiting_human: 'Waiting', ended: 'Ended', completed: 'Completed', failed: 'Failed', stopped: 'Stopped', dropped: 'Dropped', unknown: 'Unknown', received: 'Received', queued: 'Queued', claimed: 'Claimed', admitted: 'Admitted', processing: 'Processing', published: 'Published', canceled: 'Canceled', rejected: 'Rejected', approved: 'Approved', denied: 'Denied', expired: 'Expired', superseded: 'Superseded', consumed: 'Consumed', user: 'You', assistant: 'Title', notice: 'Notice' }
   const stateName = (value: any) => names[value] ? tr(names[value]) : text(value)
+  const chatFeedback = (message: any) => {
+    if (message.stage === 'queued') return tr('ChatQueued')
+    if (message.stage === 'claimed') return tr('Claimed')
+    if (message.stage === 'rejected' || message.stage === 'canceled') return stateName(message.stage)
+    const labels: Record<string, string> = { waiting: 'ChatWaiting', tools: 'ChatTools', failed: 'ChatFailed', stopped: 'ChatStopped', empty: 'ChatEmpty' }
+    return Object.hasOwn(labels, message.replyState) ? tr(labels[message.replyState]!) : ''
+  }
   const fieldNames: Record<string, string> = { goal: 'Goal', scope: 'Scope', repo: 'Project', subdirs: 'Subdirs', base: 'Base', ref: 'Ref', requireCleanTree: 'CleanTree', allowWrite: 'AllowWrite', denyWrite: 'DenyWrite', runtime: 'Runtime', acceptance: 'Acceptance', outOfScope: 'OutOfScope', blockers: 'Blockers', firstAction: 'FirstAction', approvalsRequired: 'ApprovalsRequired', done: 'Done', changedPaths: 'ChangedFiles', changedFiles: 'ChangedFiles', risks: 'Risks', needHuman: 'NeedHuman', result: 'Result', check: 'Check', evidence: 'Evidence', reason: 'Reason', description: 'Description', repository: 'Project', branch: 'Branch', commit: 'Commit', pr: 'PullRequest', recipient: 'Recipient', body: 'Body', subject: 'Subject', amount: 'Amount', currency: 'Currency', purpose: 'Purpose', operation: 'Operation', impact: 'Impact', state: 'State', ok: 'Health', paused: 'Paused', available: 'Available', active: 'Active', workers: 'Workers', maxWorkers: 'WorkerLimit', pending: 'Pending', dropped: 'Dropped', attempts: 'Attempts', nextAt: 'NextRetry', error: 'Error', version: 'Version', sizeBytes: 'SizeBytes', lastAt: 'LastEvent', lastProgressAt: 'LastProgress', startedAt: 'Started', endedAt: 'EndedAt', steps: 'Steps', usage: 'Tokens', tokens: 'Tokens', durationMs: 'Duration', at: 'Time', rule: 'Rule', action: 'Action', outcome: 'Outcome', decisions: 'Decisions', metrics: 'Metrics', repeatedCalls: 'RepeatedCalls', stallMs: 'Stall', waitingMs: 'WaitingMs', code: 'Code', count: 'Count', kind: 'Kind', attended: 'Attended', current: 'Current', limit: 'Limit' }
   const label = (key: string) => fieldNames[key] ? tr(fieldNames[key]) : key
   const button = (title: string, onClick: () => void, disabled = false, props: any = {}) => h('button', { type: 'button', className: 'saw-btn', disabled, onClick, ...props }, title)
@@ -146,7 +153,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       done: strings(report?.done), todo: strings(report?.todo), risks: strings(report?.risks), needHuman: strings(report?.needHuman) }
   }
   const storageKey = (epoch: string) => `superagent.workspace.v1:${encodeURIComponent(epoch)}`
-  const blankComposer = () => ({ draft: '', intent: 'new-task', target: null, origin: null, pending: null, receipt: null })
+  const blankComposer = () => ({ draft: '', intent: 'message', target: null, origin: null, pending: null, receipt: null })
   const readComposer = (epoch: string) => {
     try {
       const saved = JSON.parse(sessionStorage.getItem(storageKey(epoch)) || 'null')
@@ -177,15 +184,47 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const [historyEpoch, setHistoryEpoch] = React.useState('')
     const [draftEpoch, setDraftEpoch] = React.useState('')
     const [mobileTab, setMobileTab] = React.useState('chat')
+
     const [viewRoute, setViewRoute] = React.useState({ view: 'chat' } as any)
     const [drawer, setDrawer] = React.useState('')
-    const [railGroups, setRailGroups] = React.useState({ work: false, decisions: true, projects: false })
+    const [railGroups, setRailGroups] = React.useState({ work: true, decisions: true, projects: false })
+    const [railPane, setRailPane] = React.useState('work')
+    // Rail selection is read-only; never retarget a draft or an in-flight command.
+    const [selectedWork, setSelectedWork] = React.useState(null as any)
+    const [environment, setEnvironment] = React.useState(null as any)
+    const [envRetry, setEnvRetry] = React.useState(0)
     const [railCatalog, setRailCatalog] = React.useState(null as any)
     const frameRef = React.useRef(null as HTMLElement | null)
     const drawerRef = React.useRef(null as HTMLDialogElement | null)
     const drawerOpener = React.useRef(null as HTMLElement | null)
     const inboxBusy = React.useRef(false)
     const viewRouteRef = React.useRef({ view: 'chat' } as any)
+    // Only store validated Go routes, never browser history, drafts or send targets.
+    const returnTrail = React.useRef([] as any[])
+    const rememberSource = (from: any, to: any) => {
+      const trail = returnTrail.current
+      if (routeWriting.current) return
+      if (from.view === to.view) {
+        if (from.view === 'projects' && from.projectKey !== to.projectKey || from.view === 'decisions-home' && !to.id) trail.length = 0
+        return
+      }
+      if (to.view === 'ticket' || to.view === 'decisions' || to.view === 'decisions-home' && to.id || ['locate', 'images'].includes(to.view) || to.view === 'projects' && to.projectKey && from.view !== 'projects') {
+        trail.push({ from: { ...from }, to: to.view, epoch: epochRef.current })
+        if (trail.length > 10) trail.shift()
+      } else trail.length = 0
+    }
+    const sourceRoute = () => {
+      const last = returnTrail.current.at(-1)
+      return last?.to === viewRoute.view && last.epoch === epochRef.current ? last.from : null
+    }
+    const returnToSource = (fallback: any) => {
+      const source = sourceRoute(), parent = source || fallback
+      if (source) returnTrail.current.pop()
+      else returnTrail.current.length = 0
+      routeWriting.current = true
+      try { routeHandler.current?.(parent) } finally { routeWriting.current = false }
+      if (typeof window !== 'undefined' && window.location.hash !== viewRouteHash(parent)) window.location.hash = viewRouteHash(parent)
+    }
     const routeHandler = React.useRef(null as null | ((route: any) => void))
     const routeWriting = React.useRef(false)
     const navigationGeneration = React.useRef(0)
@@ -448,6 +487,46 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     }
     const approvalsBusy = React.useRef(false)
     const [approvalError, setApprovalError] = React.useState(false)
+    // The picker is separate from the draft and stage overrides. Never optimistically claim a model changed.
+    const [modelMenu, setModelMenu] = React.useState(null as any)
+    const modelLock = React.useRef(false)
+    const modelSequence = React.useRef(0)
+    const chatModel = workspace?.model?.current
+    const modelPanel = modelMenu?.epoch === workspace?.epoch ? modelMenu : null
+    const modelLocked = !!modelPanel?.saving
+    const refreshChatModels = async (choice?: any) => {
+      const epoch = epochRef.current
+      if (!epoch || modelLock.current || sendBusy.current || composerRef.current.pending || (historyRef.current && historyRef.current !== epoch) || (draftEpochRef.current && draftEpochRef.current !== epoch)) return
+      const seq = ++modelSequence.current
+      const same = () => alive.current && epochRef.current === epoch && seq === modelSequence.current
+      if (choice && (!modelPanel?.items?.includes(choice) || modelPanel.revision !== workspaceRef.current?.model?.revision)) {
+        setModelMenu({ epoch, error: 'GoChatChanged' }); return
+      }
+      const revision = modelPanel?.revision
+      modelLock.current = !!choice
+      setModelMenu({ epoch, saving: !!choice, loading: !choice })
+      try {
+        const data = await call('chat-model', choice ? { epoch, action: 'select', revision, provider: choice.provider, model: choice.model } : { epoch, action: 'list' })
+        if (!same()) return
+        if (!data?.revision || choice && (data.current?.provider !== choice.provider || data.current?.model !== choice.model)) throw new Error('unconfirmed')
+        if (choice) {
+          const updated = { ...workspaceRef.current, model: { ...workspaceRef.current.model, current: data.current, revision: data.revision } }
+          workspaceRef.current = updated; setWorkspace(updated); setModelMenu({ epoch, saved: data.revision })
+        } else {
+          setModelMenu({ epoch, revision: data.revision, items: array(data.items) })
+        }
+      } catch (e: any) {
+        if (same()) setModelMenu({ epoch, error: e?.code === 'chat_model_busy' ? 'GoChatBusy' : e?.code === 'chat_model_changed' ? 'GoChatChanged' : choice ? 'GoChatFailed' : 'GoChatCatalogError' })
+      } finally {
+        modelLock.current = false
+        if (same()) poke.current()
+      }
+    }
+    // Go opens on the conversation because the assistant, not the ledger, is the product entry point.
+    const [homePane, setHomePane] = React.useState('chat')
+    React.useEffect(() => {
+      if (mobileTab === 'chat' && !system && (composer.target || composer.origin || composer.intent === 'new-task' || composer.pending || planReview || replyOpen)) setHomePane('chat')
+    }, [mobileTab, system, composer.target, composer.origin, composer.intent, composer.pending, planReview, replyOpen])
     const readInboxApprovals = async (more = false) => {
       const epoch = epochRef.current, old = systemDataRef.current['decisions-home']
       if (!epoch || approvalsBusy.current || more && !old?.next) return
@@ -933,6 +1012,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         clearTimeout(timer); inFlight = true
         try {
           const startedScopeGeneration = sessionWorkGeneration.current
+          const startedModel = workspaceRef.current?.model?.revision
           const data = await call('workspace')
           let planCursor = data.admissionsNext
           const plans = array(data.admissions)
@@ -946,6 +1026,8 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           }
           data.admissions = [...new Map(plans.map(plan => [plan.planId, plan])).values()]
           if (!alive.current || startedScopeGeneration !== sessionWorkGeneration.current) return
+          // A selection confirmed after this poll began must not be overwritten by its stale response.
+          if (data.epoch === epochRef.current && startedModel !== workspaceRef.current?.model?.revision) return
           const epoch = typeof data.epoch === 'string' ? data.epoch : ''
           if (!epoch) throw new Error('invalid_workspace')
           if (epoch !== epochRef.current) {
@@ -1054,11 +1136,11 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       const current = composerCache.current[epoch] || readComposer(epoch)
       // An older response must not erase a different/newer draft or request.
       const matches = current.pending?.requestId === payload.requestId
-      saveComposer(epoch, { ...current, receipt, ...(matches && (receipt.accepted === true || ['canceled', 'rejected'].includes(receipt.stage)) ? { pending: null, ...(receipt.accepted === true && current.draft === payload.text ? { draft: '', origin: null } : {}) } : {}) })
-      if (alive.current && epoch === draftEpochRef.current) setNotice(receipt.accepted === true ? tr('AcceptedNotice') : tr('UnknownNotice'))
+      saveComposer(epoch, { ...current, receipt, ...(matches && (receipt.accepted === true || ['canceled', 'rejected'].includes(receipt.stage)) ? { pending: null, ...(receipt.accepted === true && current.draft === payload.text ? { draft: '', origin: null, intent: 'message' } : {}) } : {}) })
+      if (alive.current && epoch === draftEpochRef.current) setNotice(receipt.accepted !== true ? tr('UnknownNotice') : payload.intent === 'message' ? '' : tr('AcceptedNotice'))
     }
-    const submit = async (checkOnly = false) => {
-      if (sendBusy.current || !epochRef.current) return
+    const submit = async (checkOnly = false, planRequested = false) => {
+      if (sendBusy.current || modelLock.current || !epochRef.current) return
       if (!checkOnly && !composerRef.current.pending && (imageBusyRef.current || array(imageDraftsRef.current[epochRef.current]?.items).length)) { setNotice(tr('GoImageSendBlocked')); return }
       const saved = composerRef.current
       const existing = saved.pending
@@ -1068,7 +1150,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       if (!existing && (new TextEncoder().encode(saved.draft).length > 16384 || saved.draft.includes('\0'))) { setNotice(tr('TextLimit')); return }
       let payload: any = existing
       try {
-        if (!payload) payload = { epoch, requestId: mintId(), intent: saved.target ? 'ticket-input' : saved.intent, text: saved.draft, ...(saved.target ? { ticketId: saved.target.id } : saved.origin && saved.origin.source !== 'session' ? { recreateFrom: saved.origin.id } : {}) }
+        if (!payload) payload = { epoch, requestId: mintId(), intent: saved.target ? 'ticket-input' : planRequested ? 'new-task' : saved.intent, text: saved.draft, ...(saved.target ? { ticketId: saved.target.id } : saved.origin && saved.origin.source !== 'session' ? { recreateFrom: saved.origin.id } : {}) }
       } catch { setNotice(tr('SecureIdUnavailable')); return }
       // A send may race the first history read; its first real reply must still be discoverable.
       if (!replyBaselineReady.current[epoch]) {
@@ -1145,7 +1227,10 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     }, [drawer])
     const syncViewRoute = (route: any) => {
       const hash = viewRouteHash(route)
-      if (hash !== viewRouteHash(viewRouteRef.current)) navigationGeneration.current++
+      if (hash !== viewRouteHash(viewRouteRef.current)) {
+        rememberSource(viewRouteRef.current, route)
+        navigationGeneration.current++
+      }
       viewRouteRef.current = route; setViewRoute(route); closeDrawer()
       if (!routeWriting.current && typeof window !== 'undefined' && window.location.hash !== hash) window.location.hash = hash
     }
@@ -1157,7 +1242,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       detailIdRef.current = item.id; setDetailId(item.id); setDetailTab(tab); setDetailError('')
       void readDetail(item.id)
     }
-    const closeDetail = () => { detailIdRef.current = ''; setDetailId(''); syncViewRoute({ view: 'board' }) }
+    const closeDetail = () => { detailIdRef.current = ''; setDetailId(''); returnToSource({ view: 'board' }) }
     const chooseDetailTab = (tab: string) => { if (!['overview', 'timeline', 'approvals', 'results'].includes(tab)) return; setDetailTab(tab); syncViewRoute({ view: 'ticket', id: detailIdRef.current, tab }) }
     const openSystem = (tab: string, id?: string) => {
       if (!routeSystem.includes(tab) && tab !== 'todo' && tab !== 'decisions-home') return
@@ -1176,15 +1261,15 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     }
     const closeSystem = () => { if (systemRef.current === 'scope') resetScope(); systemRef.current = ''; setSystem(''); closeImageViewer() }
     const navigatePrimary = (tab: string) => {
-      if (!['overview', 'projects', 'board', 'chat', 'decisions-home', 'settings'].includes(tab)) return
-      if (['overview', 'projects', 'board', 'chat'].includes(tab)) { systemFocus.current = null; closeSystem(); if (tab === 'board') { detailIdRef.current = ''; setDetailId('') }; setMobileTab(tab); setCollapsed(false); syncViewRoute({ view: tab }) }
+      if (!['projects', 'board', 'chat', 'decisions-home', 'settings'].includes(tab)) return
+      if (['projects', 'board', 'chat'].includes(tab)) { systemFocus.current = null; closeSystem(); if (tab === 'board') { detailIdRef.current = ''; setDetailId('') }; setMobileTab(tab); setCollapsed(false); syncViewRoute({ view: tab }) }
       else openSystem(tab)
     }
     const backSystem = () => {
-      if (['locate', 'images'].includes(systemRef.current)) navigatePrimary('chat')
-      else if (systemRef.current === 'decisions') openSystem('decisions-home')
-      else if (['decisions-home', 'settings'].includes(systemRef.current)) navigatePrimary('chat')
-      else openSystem('settings')
+      if (systemRef.current === 'decisions-home' && viewRouteRef.current.id) { returnToSource({ view: 'decisions-home' }); return }
+      if (systemRef.current === 'decisions') returnToSource({ view: 'decisions-home' })
+      else if (['locate', 'images'].includes(systemRef.current)) returnToSource({ view: 'chat' })
+      else if (!['decisions-home', 'settings'].includes(systemRef.current)) navigatePrimary('settings')
     }
     const navigateProject = (selection: any = {}) => {
       const route = parseViewRoute(viewRouteHash({ ...selection, view: 'projects' }))
@@ -1193,8 +1278,8 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     }
     const primaryTab = system ? ['decisions', 'decisions-home'].includes(system) ? 'decisions-home' : ['locate', 'images'].includes(system) ? 'chat' : 'settings' : mobileTab
     const primaryNavigation = () => {
-      const navButton = (tab: string, label: string, icon: string) => h('button', { type: 'button', className: 'saw-btn', onClick: () => navigatePrimary(tab), key: tab, 'aria-label': tr(label), 'aria-current': primaryTab === tab ? 'page' : undefined }, h('span', { className: 'saw-nav-icon', 'aria-hidden': true }, icon), h('span', { className: 'saw-nav-text' }, `${tr(label)}${tab === 'chat' && newReplies ? ' •' : ''}`))
-      return h('nav', { className: 'saw-primary-nav', 'aria-label': tr('WorkspaceView') }, navButton('chat', 'DeskTitle', '↗'), navButton('overview', 'GoOverview', '⌂'), navButton('board', 'GoWorkPreview', '≡'), navButton('decisions-home', 'YourDecisions', '◇'), navButton('projects', 'GoProjects', '▦'), h('div', { className: 'saw-nav-settings' }, navButton('settings', 'Settings', '⚙')))
+      const navButton = (tab: string, label: string, icon: string) => h('button', { type: 'button', className: 'saw-btn', onClick: () => { if (tab === 'chat') setHomePane('chat'); navigatePrimary(tab) }, key: tab, 'aria-label': tr(label), 'aria-current': primaryTab === tab ? 'page' : undefined }, h('span', { className: 'saw-nav-icon', 'aria-hidden': true }, icon), h('span', { className: 'saw-nav-text' }, `${tr(label)}${tab === 'chat' && newReplies ? ' •' : ''}`))
+      return h('nav', { className: 'saw-primary-nav', 'aria-label': tr('WorkspaceView') }, navButton('chat', 'GoWorkbenchNav', '⌂'), navButton('board', 'GoWorkPreview', '≡'), navButton('projects', 'GoProjects', '▦'), h('div', { className: 'saw-nav-settings' }, navButton('settings', 'Settings', '⚙')))
     }
     routeHandler.current = (route: any) => {
       if (route.view === 'projects') navigateProject(route)
@@ -1203,11 +1288,11 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       else navigatePrimary(route.view)
     }
     React.useEffect(() => {
-      const receive = () => { const hash = window.location.hash; if (hash && !hash.startsWith('#go/')) return; const route = parseViewRoute(hash); if (viewRouteHash(route) === viewRouteHash(viewRouteRef.current)) return; routeWriting.current = true; try { routeHandler.current?.(route) } finally { routeWriting.current = false } }
+      const receive = () => { const hash = window.location.hash; if (hash && !hash.startsWith('#go/')) return; const route = parseViewRoute(hash); if (viewRouteHash(route) === viewRouteHash(viewRouteRef.current)) return; returnTrail.current.length = 0; routeWriting.current = true; try { routeHandler.current?.(route) } finally { routeWriting.current = false } }
       window.addEventListener('hashchange', receive); receive()
       return () => window.removeEventListener('hashchange', receive)
     }, [])
-    React.useEffect(() => { if (viewRoute.view !== 'chat') mainHeadingRef.current?.focus({ preventScroll: true }) }, [viewRoute.view])
+    React.useEffect(() => { if (!['chat', 'ticket'].includes(viewRoute.view)) mainHeadingRef.current?.focus({ preventScroll: true }) }, [viewRoute.view])
     React.useEffect(() => {
       if (viewRoute.view !== 'decisions-home') return
       if (viewRoute.id) selectedDecisionRef.current?.focus({ preventScroll: true })
@@ -1341,6 +1426,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const resultView = () => {
       const summary = reportSummary(detail)
       const humanPending = !!item?.attention || item?.pendingApprovals > 0 || item?.anomaly || item?.state === 'waiting_human'
+      const ticketReview = item?.state === 'waiting_human' && goDecisions.TicketReview ? h(goDecisions.TicketReview, { epoch: workspace?.epoch || '', ticketId: item.id, onSettled: () => { void readBoard(); void readDetail(detailIdRef.current) } }) : null
       const listSection = (heading: string, values: string[] | null, empty: string) => h('section', { className: 'saw-result-section' }, h('h3', null, tr(heading)), values?.length ? h('ul', { className: 'saw-list' }, ...values.map((value, i) => h('li', { key: i }, value))) : h('p', { className: 'saw-meta' }, tr(values === null ? 'SummaryUnavailable' : empty)))
       return h(React.Fragment, null,
         h('div', { className: 'saw-result-status' }, h('span', { className: 'saw-badge' }, stateName(item?.state === 'ended' ? item.outcome : item?.state)), h('span', { className: 'saw-meta' }, tr('RecordedResultOnly'))),
@@ -1352,6 +1438,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
             !summary.acceptance.length ? h('p', { className: 'saw-meta' }, tr('NoChecksDefined')) : h('ul', { className: 'saw-checks' }, ...summary.acceptance.map((check: any, i: number) => h('li', { key: i }, h('div', { className: 'saw-check-heading' }, h('strong', null, check.check || text(check.id)), h('span', { className: 'saw-badge' }, tr(check.result === 'passed' ? 'CheckPassed' : check.result === 'failed' ? 'CheckFailed' : check.result === 'not-run' ? 'CheckNotRun' : 'Unknown'))), check.evidence ? h('p', { className: 'saw-pre' }, check.evidence) : h('p', { className: 'saw-meta' }, tr('EvidenceUnavailable'))))))),
         h('section', { className: 'saw-result-section' }, h('h3', null, tr('NeedsYourAttention')),
           humanPending ? h(React.Fragment, null, h('p', null, tr(item?.anomaly ? 'StateConflict' : item?.pendingApprovals > 0 ? 'ApprovalStillPending' : 'InformationNeeded')), item?.attention ? valueView(item.attention) : null, item?.pendingApprovals > 0 ? button(tr('ReviewApproval'), () => chooseDetailTab('approvals')) : null) : null,
+          ticketReview,
           summary.needHuman?.length ? h('ul', { className: 'saw-list' }, ...summary.needHuman.map((value, i) => h('li', { key: i }, value))) : !humanPending ? h('p', { className: 'saw-meta' }, tr(summary.needHuman === null ? 'SummaryUnavailable' : 'NoHumanRequestReported')) : null),
         summary.report && (summary.risks === null || summary.risks.length) ? listSection('ReportedRisks', summary.risks, 'None') : null,
         summary.report && (summary.todo === null || summary.todo.length) ? listSection('ReportedNextSteps', summary.todo, 'None') : null,
@@ -1431,7 +1518,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       return h('section', { className: 'saw-session-work', 'aria-label': tr('ScopeManagement') },
         h('nav', { className: 'saw-row', 'aria-label': tr('ScopeBreadcrumb') }, button(tr('Settings'), () => openSystem('settings')), h('span', null, '›'), selected ? button(tr('ScopeManagement'), backScopeProjects, !!scopeBusy) : h('strong', { 'aria-current': 'page' }, tr('ScopeManagement')), selected ? h(React.Fragment, null, h('span', null, '›'), h('strong', { 'aria-current': 'page' }, scopeProjectName(selected))) : null),
         h('h3', { ref: scopeHeadingRef, tabIndex: -1 }, selected ? scopeProjectName(selected) : tr('ScopeManagement')),
-        h('p', { className: 'saw-meta' }, tr('ScopeDefault')), h('p', { className: 'saw-meta' }, tr('ScopeExcludeWarning')), h('p', { className: 'saw-meta' }, tr('ScopeRestoreWarning')),
+        h('p', { className: 'saw-meta' }, tr('ScopeDefault')),
         scopeReceipt ? h('section', { className: 'saw-box', role: 'status' }, h('strong', null, tr(scopeReceipt.included ? scopeReceipt.kind === 'project' ? 'ScopeRestored' : 'ScopeSessionRestored' : 'ScopeExcluded')), h('p', { className: 'saw-meta' }, `${tr(scopeReceipt.kind === 'project' ? 'ProjectReference' : 'SessionIdentity')}: ${scopeReceipt.id}`), h('p', { className: 'saw-meta saw-fingerprint' }, `${tr('Version')}: ${scopeReceipt.revision}`)) : null,
         scopeError ? h('p', { className: 'saw-error', role: 'alert' }, scopeError) : null,
         h('div', { className: 'saw-row' }, selected ? button(tr('ScopeBackProjects'), backScopeProjects, !!scopeBusy) : null, button(tr('ScopeRefresh'), () => { if (selected) backScopeProjects(); else void readScopeProjects() }, !!scopeBusy), scopeBusy ? h('span', { role: 'status' }, tr('Loading')) : null),
@@ -1450,9 +1537,14 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           page?.state === 'ready' && page.total === 0 ? h('p', { className: 'saw-meta' }, tr(scopeView === 'included' ? 'ScopeNoIncluded' : 'ScopeNoExcluded')) : null,
           page?.hasMore && page.next ? button(tr('SessionWorkLoadMore'), () => { void readScopeSessions(scopeView, true) }, !!scopeBusy) : null))
     }
-    const workDecisions = () => (desk.actions.length || (desk.actionTotal ?? 0) > 0) ? h('section', { className: 'saw-briefing-group', 'aria-label': tr('YourDecisions') },
-      h('div', { className: 'saw-group-head' }, h('h3', null, tr('YourDecisions')), h('span', { className: 'saw-count' }, text(desk.actionTotal))),
-      h('div', { className: 'saw-decision-grid' }, ...desk.actions.map(decisionView)),
+    const reviewItems = array(workspace?.briefing?.active?.items).filter(row => routeId(row?.id) && row.state === 'waiting_human').slice(0, 3)
+    const reviewDecisionView = (row: any) => h('article', { className: 'saw-decision saw-review-decision', key: `ticket-review:${row.id}` },
+      h('small', { className: 'saw-meta' }, tr('ProjectsReview')), h('h4', { title: row.title }, displayTitle(row.title)),
+      h('p', { className: 'saw-line-clamp' }, row.attention?.question || tr('ProjectsReviewReady')),
+      goDecisions.TicketReview ? h(goDecisions.TicketReview, { epoch: workspace?.epoch || '', ticketId: row.id, compact: true, onSettled: () => { void readBoard(); void readDetail(row.id) } }) : button(tr('Results'), () => openTaskRecord(row, 'results'), false))
+    const workDecisions = () => (desk.actions.length || (desk.actionTotal ?? 0) > 0 || reviewItems.length) ? h('section', { className: 'saw-briefing-group', 'aria-label': tr('YourDecisions') },
+      h('div', { className: 'saw-group-head' }, h('h3', null, tr('YourDecisions')), h('span', { className: 'saw-count' }, desk.actionTotal === null ? tr('Unknown') : text(desk.actionTotal + reviewItems.length))),
+      h('div', { className: 'saw-decision-grid' }, ...desk.actions.map(decisionView), ...reviewItems.map(reviewDecisionView)),
       desk.moreActions ? h('div', { className: 'saw-row' }, button(tr('MorePlansApprovals'), () => openSystem('todo')), button(tr('MoreQuestions'), showAllTasks)) : null) : null
     const boardEmpty = !!board && !error && !boardError && columns.every(column => {
       const page = board.columns?.[column]
@@ -1460,7 +1552,6 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     })
     const briefingView = () => h(React.Fragment, null,
       newReplies && latestAssistant ? h('article', { className: 'saw-new-reply' }, h('strong', null, tr('CoordinatorReplied')), h('p', { className: 'saw-line-clamp' }, latestAssistant.text), button(tr('ReadAndReply'), openReply)) : null,
-      h('div', { className: 'saw-chat-intro' }, h('h3', null, tr('ChatIntro')), h('p', null, tr('ChatIntroHint'))),
       (desk.records.length || (desk.recordTotal ?? 0) > 0) ? h('details', { className: 'saw-recent saw-recent-details' }, h('summary', null, tr('RecentActivity')), desk.moreRecords ? button(tr('AllTasks'), showAllTasks) : null, ...desk.records.map(recordView), pendingPlans.some(plan => plan.state === 'approved' && plan.expiresAt > Date.now()) && desk.moreRecords ? button(tr('MorePlansApprovals'), () => openSystem('todo')) : null) : null)
     const scopeMutationBanner = () => scopeMutation ? h('div', { className: `saw-banner${scopeMutation.status === 'unknown' ? ' saw-error' : ''}`, role: 'status', 'aria-live': 'polite' },
       h('strong', null, tr(scopeMutation.status === 'pending' ? 'ScopeMutationPending' : scopeMutation.status === 'confirmed' ? 'ScopeMutationConfirmed' : 'ScopeMutationUnknown')),
@@ -1732,8 +1823,9 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       } else if (receipt.messageId !== `go:${receipt.dispatchId}` || receipt.interrupted || receipt.stopEvidence !== undefined) return false
       // A higher sequence cannot rewrite facts; terminal dispatch outcomes cannot roll back.
       if (previous) {
-        if (receipt.seq < previous.seq || receipt.at !== previous.at || receipt.updatedAt < previous.updatedAt) return false
-        if (receipt.seq === previous.seq && ['state', 'code', 'updatedAt', 'digest', 'dispatchId', 'messageId', 'woke', 'wake'].some(key => JSON.stringify(receipt[key]) !== JSON.stringify(previous[key]))) return false
+        if (receipt.seq < previous.seq || receipt.at !== previous.at || receipt.updatedAt < previous.updatedAt
+          || ['dispatchId', 'messageId', 'woke', 'wake'].some(key => JSON.stringify(receipt[key]) !== JSON.stringify(previous[key]))) return false
+        if (receipt.seq === previous.seq && ['state', 'code', 'updatedAt', 'stopEvidence'].some(key => receipt[key] !== previous[key])) return false
         if (previous.state === 'accepted' && receipt.state !== 'accepted') return false
         if (previous.state === 'interrupted' && receipt.state !== 'interrupted') return false
         if (previous.state === 'blocked' && receipt.state !== 'blocked') return false
@@ -1745,7 +1837,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const dispatchDelivery = async (key: string) => {
       const entry = deliveriesRef.current[key], current = currentDelivery()
       if (!alive.current || deliveryBusyRef.current || !entry?.pending || entry.busy || entry.status !== 'confirmed' || !entry.receipt || entry.receipt.state !== 'confirmed'
-        || entry.dispatch && entry.dispatch.state !== 'dispatch_unknown'
+        || entry.dispatch || entry.dispatchStatus
         || !current || current.key !== key || entry.epoch !== epochRef.current) return
       const payload = { epoch: entry.epoch, requestId: entry.pending.requestId, confirmationId: entry.pending.confirmationId, operation: entry.pending.operation,
         text: entry.text, target: { ...entry.pending.target }, images: array(entry.pending.images).map((row: any) => ({ ...row })) }
@@ -1760,8 +1852,9 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         const error = receipt.state === 'blocked' ? tr(deliveryBlockedName(receipt.code, entry.operation === 'stop')) : ''
         saveDelivery(key, { ...entry, busy: null, dispatch: receipt, dispatchStatus: receipt.state, error })
       } catch (e: any) {
-        if (e?.status === 409) saveDelivery(key, { ...entry, busy: null, error: tr('DeliveryDispatchChanged') })
-        else saveDelivery(key, { ...entry, busy: null, dispatchStatus: entry.dispatch?.state === 'accepted' ? 'accepted' : 'dispatch_unknown', error: tr(entry.operation === 'stop' ? 'DeliveryStopUnknown' : 'DeliveryDispatchUnknown') })
+        // Only a specific pre-dispatch rejection proves the Host was not called.
+        if (e?.status === 409 && ['delivery_confirmation_changed', 'delivery_target_changed', 'delivery_image_changed'].includes(e?.code)) saveDelivery(key, { ...entry, busy: null, error: tr('DeliveryDispatchChanged') })
+        else saveDelivery(key, { ...entry, busy: null, dispatchStatus: 'dispatch_unknown', error: tr(entry.operation === 'stop' ? 'DeliveryStopUnknown' : 'DeliveryDispatchUnknown') })
       } finally { if (deliveryBusyRef.current === operationBusy) deliveryBusyRef.current = null }
     }
     const cancelDelivery = async (key: string) => {
@@ -1785,18 +1878,28 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     }
     const checkDeliveryStatus = async (key: string) => {
       const entry = deliveriesRef.current[key]
-      if (!alive.current || !entry?.pending || entry.busy || entry.epoch !== epochRef.current) return
+      if (!alive.current || deliveryBusyRef.current || !entry?.pending || entry.busy || entry.epoch !== epochRef.current) return
+      const dispatchOnly = entry.dispatchStatus === 'dispatch_unknown' || entry.dispatch?.state === 'dispatch_unknown'
+      if (!dispatchOnly && entry.status !== 'unknown') return
+      const { epoch, requestId, confirmationId } = entry.pending
       const operationBusy = {}; deliveryBusyRef.current = operationBusy
       saveDelivery(key, { ...entry, busy: operationBusy, error: '' })
       try {
-        const receipt = await call('delivery', { action: 'status', epoch: entry.epoch, confirmationId: entry.pending.confirmationId })
+        const receipt = await call('delivery', { action: 'status', epoch, confirmationId, ...(dispatchOnly ? { requestId } : {}) })
+        if (dispatchOnly) {
+          if (!validDeliveryDispatchReceipt(receipt, entry)) throw new Error('invalid_delivery_dispatch_receipt')
+          const error = receipt.state === 'blocked' ? tr(deliveryBlockedName(receipt.code, entry.operation === 'stop')) : ''
+          saveDelivery(key, { ...entry, busy: null, dispatch: receipt, dispatchStatus: receipt.state, error })
+          return
+        }
         if (!validDeliveryReceipt(receipt, { ...entry, receipt: null })) throw new Error('invalid_delivery_status')
         if (receipt.state === 'confirmed') saveDelivery(key, { ...entry, busy: null, receipt, status: 'confirmed', error: '' })
         else if (receipt.state === 'prepared') saveDelivery(key, { ...entry, busy: null, receipt, status: 'prepared', error: '' })
         else saveDelivery(key, { ...entry, busy: null, pending: null, receipt: null, digest: undefined, status: 'draft', error: '' })
       } catch (e: any) {
         // A 404 for this exact preparation means no prepared record exists; it never proves delivery.
-        if (e?.status === 404) saveDelivery(key, { ...entry, busy: null, pending: null, receipt: null, digest: undefined, status: 'draft', error: tr('DeliveryNotFound') })
+        if (dispatchOnly) saveDelivery(key, { ...entry, busy: null, error: tr(entry.operation === 'stop' ? 'DeliveryStopUnknown' : 'DeliveryDispatchUnknown') })
+        else if (e?.status === 404) saveDelivery(key, { ...entry, busy: null, pending: null, receipt: null, digest: undefined, status: 'draft', error: tr('DeliveryNotFound') })
         else saveDelivery(key, { ...entry, busy: null, error: tr('DeliveryErrorUnknown') })
       }
       finally { if (deliveryBusyRef.current === operationBusy) deliveryBusyRef.current = null }
@@ -1879,11 +1982,11 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
               ...previews.map((row: any, index: number) => h('img', { key: row.id, src: row.src, alt: `${tr('DeliveryImagePreview')} ${index + 1}`, style: { width: '56px', height: '56px', objectFit: 'contain' } })))] : []),
             !stop && array(entry.receipt.images).length && entry.receipt.imageCapability !== 'supported'
               ? h('p', { className: 'saw-error', role: 'status' }, tr(entry.receipt.imageCapability === 'unsupported' ? 'DeliveryVisionUnsupported' : 'DeliveryVisionUnknown')) : null,
-            !stop && entry.receipt.targetState === 'cold' ? h('p', { className: 'saw-error', role: 'status' }, tr('DeliveryColdWake')) : null,
+            !stop && !entry.dispatchStatus && entry.receipt.targetState === 'cold' ? h('p', { className: 'saw-error', role: 'status' }, tr('DeliveryColdWake')) : null,
             h('p', { className: 'saw-meta saw-fingerprint' }, `${tr('DeliveryDigest')}: ${entry.receipt.digest}`),
             h('p', { className: 'saw-meta' }, `${tr('Time')}: ${time(entry.receipt.updatedAt)}`),
-            entry.busy ? h('p', { className: 'saw-meta', role: 'status', 'aria-live': 'polite' }, tr(stop ? 'DeliveryStopDispatching' : 'DeliveryDispatching')) : null,
-            !dispatch ? button(tr(stop ? 'DeliveryStopDispatch' : 'DeliveryDispatch'), () => { void dispatchDelivery(current.key) }, busy, { className: 'saw-btn saw-action-primary' }) : null,
+            entry.busy && !entry.dispatchStatus ? h('p', { className: 'saw-meta', role: 'status', 'aria-live': 'polite' }, tr(stop ? 'DeliveryStopDispatching' : 'DeliveryDispatching')) : null,
+            !dispatch && !entry.dispatchStatus ? button(tr(stop ? 'DeliveryStopDispatch' : 'DeliveryDispatch'), () => { void dispatchDelivery(current.key) }, busy, { className: 'saw-btn saw-action-primary' }) : null,
             dispatch ? h('section', { className: 'saw-delivery-summary', role: 'status', 'aria-label': tr('DeliveryDispatchState') },
               h('strong', null, tr(dispatch.state === 'accepted' ? 'DeliveryAccepted' : dispatch.state === 'interrupted' ? 'DeliveryStopInterrupted' : dispatch.state === 'blocked' ? (stop ? 'DeliveryStopBlocked' : 'DeliveryDispatchBlocked') : (stop ? 'DeliveryStopUnknown' : 'DeliveryDispatchUnknown'))),
               dispatch.state === 'accepted' ? h(React.Fragment, null,
@@ -1904,7 +2007,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
                 button(tr('RecreateTask'), () => recreateFromStoppedDelivery(current.key), busy)) : null,
               dispatch.state === 'dispatch_unknown' ? h(React.Fragment, null,
                 h('p', { className: 'saw-error' }, tr(stop ? 'DeliveryStopUnknown' : 'DeliveryDispatchUnknown')),
-                button(tr('DeliveryQueryDispatch'), () => { void dispatchDelivery(current.key) }, busy)) : null,
+                button(tr('DeliveryQueryDispatch'), () => { void checkDeliveryStatus(current.key) }, busy)) : null,
               dispatch.state === 'blocked' ? h(React.Fragment, null,
                 dispatch.woke && dispatch.wake ? h('p', { className: 'saw-meta' }, tr('DeliveryWoke')) : null,
                 h('p', { className: 'saw-error' }, tr(deliveryBlockedName(dispatch.code, stop))),
@@ -1913,7 +2016,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
                 button(tr('DeliveryPrepareAgain'), () => prepareAgainDelivery(current.key), busy)) : null) : null,
             !dispatch && entry.dispatchStatus === 'dispatch_unknown' ? h('div', { className: 'saw-row' },
               h('p', { className: 'saw-error' }, tr(stop ? 'DeliveryStopUnknown' : 'DeliveryDispatchUnknown')),
-              button(tr('DeliveryQueryDispatch'), () => { void dispatchDelivery(current.key) }, busy)) : null,
+              button(tr('DeliveryQueryDispatch'), () => { void checkDeliveryStatus(current.key) }, busy)) : null,
             !dispatch && entry.dispatchStatus === 'blocked' ? h('p', { className: 'saw-error' }, entry.error || tr(stop ? 'DeliveryStopBlocked' : 'DeliveryDispatchBlocked')) : null,
             !dispatch && entry.dispatchStatus !== 'dispatch_unknown' && entry.dispatchStatus !== 'blocked' ? entry.error ? h('p', { className: 'saw-error', role: 'alert' }, entry.error) : null : null) : null,
           entry?.status === 'unknown' ? h('div', { className: 'saw-row' },
@@ -1938,7 +2041,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       const result = locateResult
       return h('section', { className: 'saw-session-work', 'aria-label': tr('LocateTitle') },
         h('p', { className: 'saw-meta' }, tr('DeskTitle')),
-        h('h3', { ref: scopeHeadingRef, tabIndex: -1 }, tr('LocateTitle')), h('p', { className: 'saw-meta' }, tr('LocateHint')), h('p', { className: 'saw-meta' }, tr('LocateOnly')),
+        h('h3', { ref: scopeHeadingRef, tabIndex: -1 }, tr('LocateTitle')), h('p', { className: 'saw-meta' }, tr('LocateOnly')),
         h('label', { className: 'saw-setting' }, tr('LocateQuery'), h('input', { type: 'text', value: locateText, maxLength: 16384, disabled: locateBusy, onChange: (e: any) => editLocateText(e.target.value), placeholder: tr('LocatePlaceholder') })),
         button(tr(locateBusy ? 'Loading' : 'LocateCheck'), () => { void readLocate() }, locateBusy || !locateText.trim()),
         locateError ? h('p', { className: 'saw-error', role: 'alert' }, locateError) : null,
@@ -1947,7 +2050,6 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           result.status === 'clarify' && /^stage_locate_(?:intent|project)_/.test(String(result.code || '')) ? h('p', { className: 'saw-error' }, tr('LocateIntentClarify')) : null,
           h('p', { className: 'saw-meta' }, `${tr('LocateSearched')}: ${text(result.searched)} · ${tr('LocateCandidateTotal')}: ${text(result.candidateTotal ?? (result.status === 'located' ? 1 : result.status === 'no_match' ? 0 : undefined))}`),
           result.code ? h('p', { className: 'saw-meta' }, `${tr('Code')}: ${result.code}`) : null,
-          h('p', { className: 'saw-meta' }, tr('LocateOnly')),
           ...array(result.candidates).map(row => h('article', { className: 'saw-box', key: row.sessionId }, h('h4', null, sessionSourceTitle(row)), h('p', { className: 'saw-meta' }, `${scopeProjectName(row.project)}${row.project.kind === 'project' ? ` · ${tr('ProjectReference')}: ${String(row.project.key).slice(0, 12)}` : ''}`),
             h('p', { className: 'saw-meta' }, `${tr('SessionWorkReference')}: …${String(row.sessionId).slice(-8)} · ${tr(row.evidence === 'structured' ? 'LocateStructured' : 'SessionWorkNoSummary')}`),
             ['objective', 'progress', 'nextAction', 'title'].includes(row.matchField) && typeof row.matchText === 'string' && row.matchText.trim() ? h('p', { className: 'saw-pre' }, h('strong', null, `${tr(({ objective: 'Goal', progress: 'ScopeProgress', nextAction: 'SessionWorkNext', title: 'LocateMatchTitle' } as any)[row.matchField])}: `), row.matchText) : h('p', { className: 'saw-meta' }, tr('LocateMatchUnavailable')),
@@ -1969,8 +2071,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const imageDraftView = (inline = false) => {
       const draft = imageDrafts[epochRef.current], rows = array(draft?.items), selected = rows.find(row => row.id === draft?.selected)
       return h('section', { className: 'saw-session-work', 'aria-label': tr('ImageDraftTitle'), onPaste: pasteDraftImages },
-        !inline ? h('nav', { className: 'saw-row', 'aria-label': tr('ScopeBreadcrumb') }, button(tr('Settings'), () => openSystem('settings')), h('span', null, '›'), button(tr('LocateTitle'), () => openSystem('locate')), h('span', null, '›'), h('strong', { 'aria-current': 'page' }, tr('ImageDraftTitle'))) : null,
-        h('h3', null, tr('ImageDraftTitle')), h('p', { className: 'saw-meta' }, tr('ImageDraftHint')), h('p', { className: 'saw-error' }, tr('ImageCapabilityBlocked')),
+        h('h3', null, tr('ImageDraftTitle')), h('p', { className: 'saw-error' }, tr('ImageCapabilityBlocked')),
         h('label', { className: 'saw-setting' }, tr('ImagePick'), h('input', { type: 'file', accept: 'image/png', multiple: true, disabled: !!imageBusy || rows.length >= 5, onChange: (event: any) => { const files = Array.from(event.target.files || []); event.target.value = ''; void addDraftImages(files) } })),
         h('p', { className: 'saw-meta' }, tr('ImageFormatLimit')),
         h('div', { className: 'saw-row' }, button(tr('ImageReconcile'), () => { void readDraftImages() }, !draft || !!imageBusy), imageBusy ? h('span', { role: 'status' }, tr('Loading')) : null),
@@ -1997,17 +2098,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
           hasImages && target ? button(tr('ImageChooseTarget'), () => chooseImageTarget(true), !!imageBusy) : null,
           imageDraftView(true)))
     }
-    const scopeSettingsEntry = () => h('section', { className: 'saw-box' }, h('h3', null, tr('ScopeManagement')), h('p', { className: 'saw-meta' }, tr('ScopeEntryHint')), button(tr('ScopeManagement'), () => openSystem('scope'), false, { className: 'saw-btn saw-action-primary' }))
-    const overviewView = () => {
-      const next = desk.actions[0], groups = groupSessionWork(array(sessionWork?.items).filter(row => row.excluded !== true))
-      return h('section', { className: 'saw-view-scroll saw-overview', 'aria-label': tr('GoOverview') },
-        h('header', { className: 'saw-page-heading' }, h('div', null, h('p', { className: 'saw-eyebrow' }, 'GO WORKSPACE'), h('h1', null, tr('GoOverview')), h('p', { className: 'saw-meta' }, tr('GoOverviewIntro')))),
-        h('div', { className: 'saw-overview-grid' }, h('section', { className: 'saw-next-action' }, h('h2', null, tr('GoNextDecision')), next ? decisionView(next) : h('p', null, tr(desk.ready && !error ? 'GoNoKnownDecision' : 'WorkDecisionsUnknown')), button(tr('YourDecisions'), () => navigatePrimary('decisions-home'))), h('section', { className: 'saw-brief-card' }, h('h2', null, tr('DeskTitle')), h('p', null, tr('GoConversationIntro')), button(tr('DeskTitle'), () => navigatePrimary('chat'), false, { className: 'saw-btn saw-action-primary' }))),
-        h('section', { className: 'saw-project-preview' }, h('div', { className: 'saw-group-head' }, h('h2', null, tr('GoProjects')), button(tr('GoAllProjects'), () => navigatePrimary('projects'))),
-          h('p', { className: 'saw-meta' }, tr('ProjectPreviewHint')), sessionCoverage !== 'ready' ? h('p', { className: 'saw-source-state', role: 'status' }, tr(sessionCoverage === 'partial' ? 'WorkPartialShort' : 'WorkUnavailableShort')) : null,
-          h('div', { className: 'saw-project-preview-grid' }, ...groups.map(group => h('button', { type: 'button', className: 'saw-project-card', key: group.key, disabled: group.kind === 'unknown', onClick: () => navigateProject({ projectKey: group.key, tab: 'work' }) }, h('strong', null, group.name), h('span', { className: 'saw-meta' }, `${tr('ProjectLoadedSessions')}: ${group.items.length}`)))), !groups.length ? h('p', { className: 'saw-meta' }, tr('GoNoProjectPreview')) : null),
-        h('div', { className: 'saw-row' }, button(tr('GoOpenWorkList'), showAllTasks), h('small', { className: 'saw-meta' }, tr('GoRegisteredWorkHint'))))
-    }
+    const scopeSettingsEntry = () => h('section', { className: 'saw-box' }, button(tr('ScopeManagement'), () => openSystem('scope'), false, { className: 'saw-btn saw-action-primary' }))
     const openLocatedQuestions = (result: any) => {
       const id = result?.target?.sessionId
       if (!routeId(id)) return
@@ -2032,18 +2123,19 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
     const activePlans = pendingPlans.filter(plan => plan.state === 'pending' && plan.expiresAt > Date.now())
     const activeApprovals = approvals.filter(row => routeId(row?.id) && row.state === 'pending' && row.expiresAt > Date.now())
     const inboxView = () => {
+      const reviews = typeof reviewItems === 'undefined' ? [] : reviewItems
       const page = sessionWorkPages.included, revision = sessionWork?.revision
       const sessions = new Map<string, any>()
       if (revision && page?.revision === revision) for (const row of array(page.items)) sessions.set(row.sessionId, row)
       if (sessionWork?.revision) for (const row of array(sessionWork.items)) sessions.set(row.sessionId, row)
-      const choices = [...pendingPlans.map(plan => ({ id: `plan:${plan.planId}`, kind: 'plan', data: plan, title: plan.brief?.goal || tr('Untitled') })), ...approvals.map(data => ({ id: `approval:${data.id}`, kind: 'approval', data, title: data.summary || tr('Approval') })), ...sessionDecisionRows([...sessions.values()]).map(data => ({ id: `session:${data.sessionId}`, kind: 'session', data, title: data.decision }))]
+      const choices = [...pendingPlans.map(plan => ({ id: `plan:${plan.planId}`, kind: 'plan', data: plan, title: plan.brief?.goal || tr('Untitled') })), ...approvals.map(data => ({ id: `approval:${data.id}`, kind: 'approval', data, title: data.summary || tr('Approval') })), ...reviews.map(data => ({ id: `ticket-review:${data.id}`, kind: 'ticket-review', data, title: data.title || tr('Untitled') })), ...sessionDecisionRows([...sessions.values()]).map(data => ({ id: `session:${data.sessionId}`, kind: 'session', data, title: data.decision }))]
       const selected = choices.find(row => row.id === viewRoute.id)
-      return h('section', { className: 'saw-inbox-layout', 'data-selected': !!selected }, h('div', { className: 'saw-inbox-list' }, h('h3', null, tr('YourDecisions')), h('p', { className: 'saw-meta' }, tr('GoDecisionCoverage')), approvalError ? h('p', { className: 'saw-error', role: 'alert' }, tr('WorkDecisionsUnknown')) : null, h('section', { className: 'saw-box', 'aria-label': tr('GoDecisionUncoveredSection') }, h('h4', null, tr('GoDecisionUncoveredSection')), h('p', { className: 'saw-meta' }, tr('GoDecisionUncoveredLegacy')), h('p', { className: 'saw-meta' }, tr('GoDecisionUncoveredApproval')), h('p', { className: 'saw-meta' }, tr('GoApprovalCoverageMissing'))), sessionWorkError ? h('p', { className: 'saw-error', role: 'alert' }, sessionWorkError) : null, button(tr('Refresh'), () => { void readSystem(); void readSessionWork('included') }, !!sessionWorkBusy),
-        ...choices.map(row => h('button', { type: 'button', className: 'saw-inbox-item', key: row.id, onClick: () => syncViewRoute({ view: 'decisions-home', id: row.id }), 'aria-pressed': selected === row }, h('small', null, tr(row.kind === 'plan' ? 'PlanNeedsReview' : row.kind === 'approval' ? 'OperationNeedsReview' : 'QuestionForYou')), h('strong', null, displayTitle(row.title)))), !choices.length ? h('p', null, tr(approvalsSnapshot && page && !approvalError && !sessionWorkError ? 'GoNoKnownDecision' : 'WorkDecisionsUnknown')) : null,
+      return h('section', { className: 'saw-inbox-layout', 'data-selected': !!selected }, h('div', { className: 'saw-inbox-list' }, h('h3', null, tr('YourDecisions')), h('p', { className: 'saw-meta' }, tr('GoDecisionCoverage')), approvalError ? h('p', { className: 'saw-error', role: 'alert' }, tr('WorkDecisionsUnknown')) : null, sessionWorkError ? h('p', { className: 'saw-error', role: 'alert' }, sessionWorkError) : null, button(tr('Refresh'), () => { void readSystem(); void readSessionWork('included') }, !!sessionWorkBusy),
+        ...choices.map(row => h('button', { type: 'button', className: 'saw-inbox-item', key: row.id, onClick: () => syncViewRoute({ view: 'decisions-home', id: row.id }), 'aria-pressed': selected === row }, h('small', null, tr(row.kind === 'plan' ? 'PlanNeedsReview' : row.kind === 'approval' ? 'OperationNeedsReview' : row.kind === 'ticket-review' ? 'ProjectsReview' : 'QuestionForYou')), h('strong', null, displayTitle(row.title)))), !choices.length ? h('p', null, tr(approvalsSnapshot && page && !approvalError && !sessionWorkError ? 'GoNoKnownDecision' : 'WorkDecisionsUnknown')) : null,
         systemData['decisions-home']?.next ? button(tr('MoreApprovals'), () => { void readSystem(true) }, systemBusy.current) : null,
         page?.hasMore ? button(tr('SessionWorkLoadMore'), () => { void readSessionWork('included', true) }, !!sessionWorkBusy) : null,
-        button(tr('GoBusinessQuestions'), () => openSystem('decisions')), button(tr('LocateTitle'), () => openSystem('locate'))),
-        h('section', { className: 'saw-decision-detail', ref: selectedDecisionRef, tabIndex: -1 }, selected ? h(React.Fragment, null, button(tr('GoBackToDecisions'), () => syncViewRoute({ view: 'decisions-home' })), selected.kind === 'plan' ? admissionView(selected.data) : selected.kind === 'approval' ? approvalView(selected.data) : h(React.Fragment, null, h('h3', null, selected.data.decision), h('p', { className: 'saw-meta' }, `${tr('Project')}: ${scopeProjectName(selected.data.project)} · ${tr('SessionWorkFrom')}: ${sessionSourceTitle(selected.data)}`), h('p', null, selected.data.objective || tr('SessionWorkNoSummary')), button(tr('GoReadExactQuestions'), () => { void inspectSessionQuestions(selected.data, revision) }, inboxBusy.current))) : h('p', { className: 'saw-empty' }, tr(viewRoute.id ? 'GoDecisionNotInPreview' : 'GoChooseDecision'))))
+        button(tr('GoBusinessQuestions'), () => openSystem('decisions'))),
+        h('section', { className: 'saw-decision-detail', ref: selectedDecisionRef, tabIndex: -1 }, selected ? h(React.Fragment, null, button(owner ? backLabel(owner) : tr('GoBackToDecisions'), () => returnToSource({ view: 'decisions-home' })), selected.kind === 'plan' ? admissionView(selected.data) : selected.kind === 'approval' ? approvalView(selected.data) : selected.kind === 'ticket-review' ? h(React.Fragment, null, h('h3', null, selected.data.title || tr('Untitled')), h('p', { className: 'saw-meta' }, selected.data.attention?.question || tr('ProjectsReviewReady')), goDecisions.TicketReview ? h(goDecisions.TicketReview, { epoch: workspace?.epoch || '', ticketId: selected.data.id, onSettled: () => { void readBoard(); void readDetail(selected.data.id) } }) : h('p', { className: 'saw-meta' }, tr('ProjectsReview'))) : h(React.Fragment, null, h('h3', null, selected.data.decision), h('p', { className: 'saw-meta' }, `${tr('Project')}: ${scopeProjectName(selected.data.project)} · ${tr('SessionWorkFrom')}: ${sessionSourceTitle(selected.data)}`), h('p', null, selected.data.objective || tr('SessionWorkNoSummary')), button(tr('GoReadExactQuestions'), () => { void inspectSessionQuestions(selected.data, revision) }, inboxBusy.current))) : h('p', { className: 'saw-empty' }, tr(viewRoute.id ? 'GoDecisionNotInPreview' : 'GoChooseDecision'))))
     }
     const systemContent = () => {
       if (system === 'scope') return scopeManagementView()
@@ -2053,17 +2145,17 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       const data = systemData[system] || (system === 'settings' ? {} : null)
       if (!data) return h('p', null, tr('Loading'))
       if (system === 'todo') return h(React.Fragment, null, h('h3', null, tr('Admission')), ...pendingPlans.map(plan => admissionView(plan)), !pendingPlans.length ? h('p', null, tr('NoPlans')) : null, h('h3', null, tr('InformationNeeded')), h('p', { className: 'saw-meta' }, tr('QuestionsOnBoard')), button(tr('AllTasks'), showAllTasks), h('h3', null, tr('Approvals')), h('p', { className: 'saw-meta' }, tr('ApprovalWindow')), ...array(data.items).map(approvalView), !array(data.items).length ? h('p', null, tr('NoApprovals')) : null, data.next ? button(tr('MoreApprovals'), () => { void readSystem(true) }, systemBusy.current) : null)
-      if (system === 'settings') return h('section', { className: 'saw-settings-home' }, scopeSettingsEntry(), h('section', { className: 'saw-box' }, h('h3', null, tr('GoStageModels')), h('p', { className: 'saw-meta' }, tr('GoStageModelsHint')), button(tr('GoStageModels'), () => openSystem('stage-models'))), h('details', null, h('summary', null, tr('TechnicalDetails')), button(tr('Runtime'), () => openSystem('settings-runtime')), button(tr('Health'), () => openSystem('health'))))
+      if (system === 'settings') return h('section', { className: 'saw-settings-home' }, h('section', { className: 'saw-box saw-model-setting' }, h('h3', null, tr('GoAssistantModel')), chatPicker()), scopeSettingsEntry(), h('section', { className: 'saw-box' }, button(tr('GoStageModels'), () => openSystem('stage-models'))), h('details', null, h('summary', null, tr('TechnicalDetails')), button(tr('Runtime'), () => openSystem('settings-runtime')), button(tr('Health'), () => openSystem('health'))))
       if (system === 'settings-runtime') {
         const groups: Record<string, any[]> = {}
         const groupFor = (key: string) => /stateDir|dbPath|lockPath|workRoot/.test(key) ? 'storage' : /watchdog|stall|repeat|waitingHuman/.test(key) ? 'supervision' : /approval|confirm/.test(key) ? 'approvals' : /^max|queueLimit/.test(key) ? 'budgets' : /roleTools|routerReadScope|sources|acceptMode|bots/.test(key) ? 'permissions' : 'runtime'
         for (const entry of array(data.effective)) (groups[groupFor(String(entry.key))] ||= []).push(entry)
         const groupNames: Record<string, string> = { runtime: 'Runtime', budgets: 'Budgets', budget: 'Budgets', watchdog: 'Supervision', supervision: 'Supervision', approvals: 'Approvals', approval: 'Approvals', storage: 'Storage', policy: 'Permissions', permissions: 'Permissions', other: 'Other' }
-        return h(React.Fragment, null, scopeSettingsEntry(), h('p', null, tr('Readonly')), ...Object.entries(groups).map(([group, entries]) => h('section', { key: group, className: 'saw-box' }, h('h3', null, tr(groupNames[group] || 'Other')), ...entries.map((entry: any) => h('div', { key: entry.key, className: 'saw-setting' }, h('h4', null, entry.key), valueView(entry.redacted || /^(stateDir|dbPath|lockPath|workRoot)$/.test(entry.key) ? '[REDACTED_PATH]' : entry.value), h('p', { className: 'saw-meta' }, `${tr('Origin')}: ${text(entry.origin)}${entry.originDetail ? ` · ${entry.originDetail}` : ''}`))))))
+        return h(React.Fragment, null, h('p', null, tr('Readonly')), ...Object.entries(groups).map(([group, entries]) => h('section', { key: group, className: 'saw-box' }, h('h3', null, tr(groupNames[group] || 'Other')), ...entries.map((entry: any) => h('div', { key: entry.key, className: 'saw-setting' }, h('h4', null, entry.key), valueView(entry.redacted || /^(stateDir|dbPath|lockPath|workRoot)$/.test(entry.key) ? '[REDACTED_PATH]' : entry.value), h('p', { className: 'saw-meta' }, `${tr('Origin')}: ${text(entry.origin)}${entry.originDetail ? ` · ${entry.originDetail}` : ''}`))))))
       }
-      return h(React.Fragment, null, h('p', null, tr('Readonly')), ...[['Runtime', data.runtime], ['Database', data.db], ['Workers', data.workers], ['Supervision', data.watchdog], ['Outbox', data.outbox], ['RecentErrors', data.recentErrors]].map(([key, value]) => h('section', { key, className: 'saw-box' }, h('h3', null, tr(key)), valueView(value))))
+      return h(React.Fragment, null, h('p', null, tr('Readonly')), h(goSettings.Health, { host: data.host, permissions: data.permissions, audit: data.audit, executionBoundary: data.executionBoundary, isolation: data.isolation, time }), ...[['Runtime', data.runtime], ['Database', data.db], ['Workers', data.workers], ['Supervision', data.watchdog], ['Outbox', data.outbox], ['RecentErrors', data.recentErrors]].map(([key, value]) => h('section', { key, className: 'saw-box' }, h('h3', null, tr(key)), valueView(value))))
     }
-    const workPreview = array(workspace?.briefing?.active?.items).filter(row => routeId(row?.id) && ['open', 'running', 'waiting_human'].includes(row.state)).slice(0, 2)
+    const workPreview = array(workspace?.briefing?.active?.items).filter(row => routeId(row?.id) && ['open', 'running', 'waiting_human'].includes(row.state)).slice(0, 6)
     const questionPreview = sessionCoverage !== 'unavailable' ? sessionDecisionRows(sessionWork.items).slice(0, 1) : []
     const decisionWaiting = !questionPreview.length && (sessionCoverage !== 'ready' || sessionWork?.hasMore === true)
     const planPreview = [...activePlans].sort((a, b) => b.createdAt - a.createdAt).slice(0, activeApprovals.length ? 1 : 3 - questionPreview.length)
@@ -2075,7 +2167,7 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       if (!railGroups.projects || !railEpoch || !railScope || error) return
       const controller = new AbortController()
       setRailCatalog(null)
-      void goProjects.readCatalog(railEpoch, controller.signal).then(catalog => {
+      void goProjects.readCatalog(railEpoch, controller.signal).then((catalog: any) => {
         if (controller.signal.aborted) return
         setRailCatalog({ epoch: railEpoch, scope: railScope, catalog: catalog.revision === railScope ? catalog : null })
       }, () => { if (!controller.signal.aborted) setRailCatalog({ epoch: railEpoch, scope: railScope, catalog: null }) })
@@ -2090,11 +2182,39 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       setRailGroups((groups: typeof railGroups) => groups[key] === open ? groups : { ...groups, [key]: open })
     } }, h('summary', null, tr(label), h('span', { className: 'saw-rail-fold', 'aria-hidden': true }, '›')),
       h('div', { className: 'saw-rail-body' }, items.length ? items : h('p', { className: 'saw-meta' }, tr(empty)), h('footer', null, button(tr(all), openAll, false, { className: 'saw-btn saw-text-btn' }))))
+    React.useEffect(() => {
+      if (railPane !== 'environment' || !railEpoch || error) return
+      const controller = new AbortController()
+      setEnvironment(null)
+      void call('health', undefined, controller).then((data: any) => {
+        if (!controller.signal.aborted) setEnvironment({ epoch: railEpoch, data })
+      }, () => { if (!controller.signal.aborted) setEnvironment({ epoch: railEpoch, failed: true }) })
+      return () => controller.abort()
+    }, [railPane, railEpoch, envRetry, error])
+    const env = !error && environment?.epoch === railEpoch ? environment : null
+    const selectedId = selectedWork?.epoch === railEpoch ? selectedWork.id : ''
+    const currentWork = !error && railEpoch && (workPreview.find(row => row.id === composer.target?.id && !oldDraft) || workPreview.find(row => row.id === selectedId))
+    const recentResults = error ? [] : array(desk.records).filter((entry: any) => entry.kind === 'result').slice(0, 3)
     const railContent = () => h('div', { className: 'saw-rail-content' },
-      railGroup('work', 'GoWorkPreview', workPreview.map(row => railItem(row.id, row.title, stateName(row.state), () => openTaskRecord(row), viewRoute.view === 'ticket' && viewRoute.id === row.id)), error || !Array.isArray(workspace?.briefing?.active?.items) || workspace.briefing.active.total !== 0 ? 'GoWorkPreviewUnavailable' : 'GoNoUnfinishedWork', 'GoOpenWorkList', showAllTasks),
+      h('div', { className: 'saw-workbench-tabs' },
+        button(tr('GoWorkDetails'), () => setRailPane('work'), false, { 'aria-pressed': railPane === 'work' }),
+        button(tr('GoEnvironment'), () => setRailPane('environment'), false, { 'aria-pressed': railPane === 'environment' })),
+      railPane === 'environment' ? h('div', { className: 'saw-env' },
+        error || env?.failed ? h('p', { role: 'alert' }, tr('GoEnvironmentUnavailable'), button(tr('Retry'), () => setEnvRetry((n: number) => n + 1), !!error))
+          : !env?.data ? h('p', null, tr('Loading')) : h(React.Fragment, null,
+            button(tr('Sync'), () => setEnvRetry((n: number) => n + 1)),
+            h(goSettings.Health, { host: env.data.host, permissions: env.data.permissions, audit: env.data.audit, executionBoundary: env.data.executionBoundary, isolation: env.data.isolation, time }),
+            h('section', { className: 'saw-box' }, h('h3', null, tr('Workers')), valueView(env.data.workers)))) : h(React.Fragment, null,
+      h('section', { className: 'saw-current-work' }, h('small', { role: 'status' }, tr(currentWork && currentWork.id === composer.target?.id && !oldDraft ? 'GoCurrentWork' : 'GoPreviewOnly')),
+        currentWork ? h(React.Fragment, null, h('h3', null, displayTitle(currentWork.title)), h('small', null, stateName(currentWork.state)),
+          h('p', null, currentWork.question || currentWork.progress || currentWork.nextAction || tr('GoNoProgressYet')),
+          button(tr('GoProgress'), () => openTaskRecord(currentWork, 'timeline')), button(tr('Results'), () => openTaskRecord(currentWork, 'results')))
+          : h('p', null, tr(!error && workspace?.briefing?.active?.total === 0 ? 'GoNoUnfinishedWork' : 'GoWorkPreviewUnavailable'))),
+      railGroup('work', 'GoWorkPreview', workPreview.map(row => railItem(row.id, row.title, stateName(row.state), () => openTaskRecord(row), currentWork?.id === row.id)), error || !Array.isArray(workspace?.briefing?.active?.items) || workspace.briefing.active.total !== 0 ? 'GoWorkPreviewUnavailable' : 'GoNoUnfinishedWork', 'GoOpenWorkList', showAllTasks),
       railGroup('decisions', 'GoDecisionsPreview', [
         ...planPreview.map(plan => railItem('plan:' + plan.planId, plan.brief?.goal, tr('PlanNeedsReview'), () => openPlan(plan), viewRoute.id === 'plan:' + plan.planId)),
         ...approvalPreview.map(row => railItem('approval:' + row.id, row.summary, tr('OperationNeedsReview'), () => openSystem('decisions-home', 'approval:' + row.id), viewRoute.id === 'approval:' + row.id)),
+        ...reviewItems.map(row => railItem('ticket-review:' + row.id, row.title, tr('ProjectsReview'), () => openSystem('decisions-home', 'ticket-review:' + row.id), viewRoute.view === 'decisions-home' && viewRoute.id === 'ticket-review:' + row.id)),
         ...questionPreview.map(row => {
           const id = 'session:' + row.sessionId
           return railItem(id, row.decision, scopeProjectName(row.project), () => openSystem('decisions-home', id), viewRoute.view === 'decisions-home' && viewRoute.id === id)
@@ -2103,42 +2223,102 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
       railGroup('projects', 'GoProjects', projectPreview.map(row => {
         const projectKey = goProjects.scopeProjectKey(row)
         return railItem(projectKey, goProjects.projectName(row), '', () => navigateProject({ projectKey, tab: 'work' }), viewRoute.view === 'projects' && viewRoute.projectKey === projectKey)
-      }), error || currentCatalog && !currentCatalog.catalog ? 'GoProjectPreviewUnavailable' : currentCatalog ? 'GoNoProjectPreview' : 'Loading', 'GoAllProjects', () => navigatePrimary('projects')))
+      }), error || currentCatalog && !currentCatalog.catalog ? 'GoProjectPreviewUnavailable' : currentCatalog ? 'GoNoProjectPreview' : 'Loading', 'GoAllProjects', () => navigatePrimary('projects')),
+      recentResults.length ? h('section', { className: 'saw-box' }, h('h3', null, tr('GoRecentResults')), ...recentResults.map(recordView)) : null))
     const chatSubmode = ['locate', 'images'].includes(system)
     // Daily views share this composer; cross-session confirmation and settings remain separate.
+    const chatPicker = () => {
+      const reason = !workspace?.epoch ? 'Loading' : archive || oldDraft ? 'GoChatHistory' : sending ? 'GoChatBusy'
+        : pendingRequest || planReview || replyOpen ? 'GoChatPending' : imageFlow ? 'GoChatImage' : composer.target ? 'GoChatTarget' : ''
+      const blocked = !!reason
+      const current = chatModel ? chatModel.provider + ' / ' + chatModel.model : tr('GoChooseChat')
+      const expanded = !!modelPanel && !modelPanel.saved
+      const label = tr('GoChatModel') + (chatModel ? ' · ' + chatModel.model : '')
+      return h('div', { className: 'saw-llm' },
+        button(label, () => { if (expanded) { modelSequence.current++; setModelMenu(null) } else void refreshChatModels() }, blocked || modelLocked, { title: reason ? current + ' · ' + tr(reason) : current, 'aria-label': label + ' · ' + current, 'aria-describedby': reason ? 'saw-llm-reason' : undefined, className: 'saw-btn saw-llm-button', 'aria-expanded': expanded }),
+        reason ? h('small', { id: 'saw-llm-reason' }, tr(reason)) : null,
+        modelPanel?.saved === workspace?.model?.revision && modelPanel?.saved ? h('small', { role: 'status' }, tr('GoChatSaved')) : null,
+        h('details', { className: 'saw-llm-context' }, h('summary', null, tr('GoModelRoles')), h('p', null, `${tr('GoAssistantModel')}: ${current}`), h('p', null, tr('GoStageModelSummary')), h('p', null, tr('GoGlobalModelSummary')), button(tr('GoStageModels'), () => openSystem('stage-models'), false, { className: 'saw-btn saw-text-btn' })),
+        expanded ? h('div', { className: 'saw-llm-options' },
+          chatModel ? h('strong', null, current) : null,
+          h('small', null, tr('GoChatScope')),
+          modelPanel.loading || modelLocked ? h('span', { role: 'status' }, tr(modelLocked ? 'GoChatSwitching' : 'Loading'))
+          : modelPanel.error || !modelPanel.items?.length || modelPanel.revision !== workspace?.model?.revision ? h('div', { role: 'alert' }, tr(modelPanel.error || (modelPanel.revision !== workspace?.model?.revision ? 'GoChatChanged' : 'GoChatNone')), ' ', button(tr('Retry'), () => { void refreshChatModels() }, blocked))
+          : h('select', { className: 'saw-input', 'aria-label': tr('GoChooseChat'), disabled: blocked, value: String(modelPanel.items.findIndex((v: any) => v.provider === chatModel?.provider && v.model === chatModel?.model)), onChange: (e: any) => { const row = modelPanel.items[Number(e.target.value)]; if (row) void refreshChatModels(row) } },
+            h('option', { value: '-1', disabled: true }, tr('GoChooseChat')), ...modelPanel.items.map((item: any, i: number) => h('option', { key: i, value: String(i) }, item.provider + ' / ' + item.model + (item.name === item.model ? '' : ' · ' + item.name))))) : null)
+    }
     const showComposer = !system || ['images', 'decisions-home', 'decisions'].includes(system)
     const composerCaption = pendingRequest?.ticketId && pendingRequest.ticketId !== composer.target?.id ? pendingRequest.ticketId : composer.target?.title || composer.target?.id
     const composerImages = array(imageDrafts[epochRef.current]?.items)
     const locateFromDraftDisabled = sending || !!pendingRequest || archive || oldDraft || !!composer.target || !!composer.origin || !workspace
     const imageFlow = composerImages.length > 0 || !!imageBusy
     const imageNeedsReconcile = composerImages.some(row => typeof row.status === 'string' && row.status.endsWith('-unknown'))
-    const pageTitle = tr(system ? ({ 'decisions-home': 'YourDecisions', decisions: 'GoBusinessQuestions', settings: 'Settings', scope: 'ScopeManagement', 'stage-models': 'GoStageModels', locate: 'LocateTitle', images: 'ImageDraftTitle' } as any)[system] || 'System' : viewRoute.view === 'ticket' ? 'TaskDetails' : ({ overview: 'GoOverview', projects: 'GoProjects', board: 'GoRegisteredWork', chat: 'DeskTitle' } as any)[mobileTab] || 'GoOverview')
-    return h('section', { className: 'saw-frame', ref: frameRef }, h('section', { className: 'saw', 'aria-label': tr('Workspace') }, h('style', null, css),
+    // Keep one mounted conversation and one composer. Selection is an epoch-scoped preview, not a send target.
+    const home = !system && mobileTab === 'chat'
+    const homeWork = !error && railEpoch ? workPreview : []
+    const preview = !archive && !oldDraft && !composer.target && homeWork.find(row => row.id === selectedId)
+    const previewText = preview && (preview.question || preview.progress || preview.nextAction || tr('GoNoProgressYet'))
+    const focusWork = homeWork.find(row => row.state === 'waiting_human') || homeWork[0]
+    const firstDecision = !error && array(desk.actions)[0]
+    const firstQuestion = !error && questionPreview[0]
+    const previewWork = (row: any) => {
+      if (archive || oldDraft || composer.target || pendingRequest || imageFlow || composer.origin || composer.intent !== 'message' || planReview || replyOpen) { openTaskRecord(row); return }
+      setSelectedWork({ id: row.id, epoch: railEpoch }); setHomePane('chat'); chooseActivity('history')
+    }
+    const homeView = () => h('section', { className: 'saw-today', 'aria-label': tr('GoWorkContext') },
+      h('div', { className: 'saw-today-head' }, h('div', null, h('small', { className: 'saw-eyebrow' }, tr('GoWorkContext')), h('h2', null, tr('GoHomeStart'))), button(tr('NewTaskAction'), () => { setHomePane('chat'); startTask() }, sending || archive || oldDraft || !!pendingRequest || !!composer.target || !!imageFlow, { className: 'saw-btn saw-action-primary' })),
+      h('section', { className: 'saw-focus-card' },
+        error ? h('p', null, tr('StaleData')) : !workspace ? h('p', null, tr('Connecting')) : firstDecision ? decisionView(firstDecision)
+        : firstQuestion ? h(React.Fragment, null, h('small', null, scopeProjectName(firstQuestion.project)), h('h3', null, displayTitle(firstQuestion.decision)), button(tr('GoInspectDecision'), () => openSystem('decisions-home', 'session:' + firstQuestion.sessionId)))
+        : focusWork ? h(React.Fragment, null, h('small', null, stateName(focusWork.state)), h('h3', null, displayTitle(focusWork.title)), h('p', { className: 'saw-line-clamp' }, focusWork.question || focusWork.progress || focusWork.nextAction || tr('GoNoProgressYet')), button(tr('GoProgress'), () => openTaskRecord(focusWork, 'timeline')))
+        : h(React.Fragment, null, h('h3', null, tr(desk.idle ? 'GoHomeStart' : 'WorkDecisionsUnknown')), button(tr('GoHomeAsk'), () => { setHomePane('chat'); inputRef.current?.focus() }), button(tr('GoHomeDecide'), () => navigatePrimary('decisions-home')))),
+      h('div', { className: 'saw-today-head' }, h('h3', null, tr('GoTaskProgress')), button(tr('GoOpenWorkList'), showAllTasks, false, { className: 'saw-btn saw-text-btn' })),
+      ...homeWork.map(row => h('button', { type: 'button', className: 'saw-task-row', key: row.id, 'aria-pressed': preview?.id === row.id, onClick: () => previewWork(row) },
+        h('strong', null, displayTitle(row.title)), h('span', null, stateName(row.state)))),
+      !homeWork.length ? h('p', { className: 'saw-meta' }, tr(!workspace && !error ? 'Loading' : !error && workspace?.briefing?.active?.total === 0 ? 'GoNoUnfinishedWork' : 'GoWorkPreviewUnavailable')) : null,
+      h('div', { className: 'saw-home-links' }, button(tr('YourDecisions'), () => navigatePrimary('decisions-home'), false, { className: 'saw-btn saw-text-btn' }), button(tr('GoAllProjects'), () => navigatePrimary('projects'), false, { className: 'saw-btn saw-text-btn' })),
+      recentResults.length ? h('section', { className: 'saw-today-results' }, h('h3', null, tr('GoRecentResults')), ...recentResults.map(record => button(displayTitle(record.data.title), () => openTaskRecord(record.data, 'results'), false, { key: record.id, className: 'saw-btn saw-text-btn' }))) : null)
+    const previewContext = () => preview && activityView === 'history' ? h('section', { className: 'saw-task-context', 'aria-label': tr('GoPreviewOnly') },
+      h('div', { className: 'saw-today-head' }, h('strong', null, displayTitle(preview.title)), button('×', () => setSelectedWork(null), false, { 'aria-label': tr('GoClearPreview') })),
+      h('p', { className: 'saw-line-clamp' }, previewText),
+      h('div', { className: 'saw-row' }, button(tr('GoProgress'), () => openTaskRecord(preview, 'timeline')), button(tr('Results'), () => openTaskRecord(preview, 'results')), button(tr('GoReviewTask'), () => openTaskRecord(preview))),
+      h('small', null, tr('GoPreviewOnly'))) : null
+    const pageTitle = tr(system ? ({ 'decisions-home': 'YourDecisions', decisions: 'GoBusinessQuestions', settings: 'Settings', scope: 'ScopeManagement', 'stage-models': 'GoStageModels', 'settings-runtime': 'Runtime', health: 'Health', locate: 'LocateTitle', images: 'ImageDraftTitle' } as any)[system] || 'System' : viewRoute.view === 'ticket' ? 'TaskDetails' : ({ projects: 'GoProjects', board: 'GoWorkPreview', chat: 'GoWorkbenchNav' } as any)[mobileTab] || 'GoWorkbenchNav')
+    const parentLabel = (route: any) => tr(({ chat: 'GoWorkbenchNav', board: 'GoWorkPreview', ticket: 'TaskDetails', projects: route?.sessionId ? 'ProjectsOriginalSession' : 'GoProjects', 'decisions-home': 'YourDecisions', decisions: 'GoBusinessQuestions', settings: 'Settings', locate: 'LocateTitle', images: 'ImageDraftTitle' } as any)[route?.view] || 'GoWorkbenchNav')
+    const owner = sourceRoute()
+    const isSystemChild = !!system && !['settings', 'decisions-home', 'locate', 'images'].includes(system)
+    const backLabel = (dest: any) => `← ${parentLabel(dest)}`
+    const parent = viewRoute.view === 'ticket' ? owner || { view: 'board' } : chatSubmode ? owner || { view: 'chat' } : isSystemChild ? owner || { view: system === 'decisions' ? 'decisions-home' : 'settings' } : viewRoute.view === 'projects' && viewRoute.projectKey && !viewRoute.sessionId ? owner : null
+    const goUp = () => viewRoute.view === 'ticket' ? closeDetail() : viewRoute.view === 'projects' ? returnToSource({ view: 'projects' }) : backSystem()
+    return h('section', { className: 'saw-frame', ref: frameRef }, h('section', { className: 'saw', 'data-home': home, 'data-compact-nav': true, 'aria-label': tr('Workspace') }, h('style', null, css),
       h('aside', { className: 'saw-sidebar', 'aria-label': tr('WorkspaceView') }, h('div', { className: 'saw-brand' }, h('span', { className: 'saw-brand-symbol', 'aria-hidden': true }, 'G'), h('strong', { className: 'saw-nav-text' }, 'Go')), primaryNavigation()),
       h('main', { className: 'saw-main' }, h('header', { className: 'saw-top' },
         h('button', { type: 'button', className: 'saw-btn saw-menu-toggle', onClick: (e: any) => openDrawer('nav', e), 'aria-label': tr('GoOpenNavigation'), 'aria-haspopup': 'dialog', 'aria-expanded': drawer === 'nav', 'aria-controls': 'saw-drawer' }, '☰'),
-        h('div', { className: 'saw-breadcrumbs' }, h('h1', { ref: mainHeadingRef, tabIndex: -1 }, pageTitle)),
-        h('div', { className: 'saw-top-actions' }, h('span', { className: `saw-connection${error ? ' saw-connection-error' : ''}`, title: `${tr('LastSync')}: ${time(lastSync)}` }, h('i', { 'aria-hidden': true }), error ? tr('Disconnected') : workspace ? tr('Connected') : tr('Connecting')), button('↻', () => poke.current(), false, { 'aria-label': tr('Sync'), title: tr('Sync'), className: 'saw-btn saw-icon-btn' }),
-          viewRoute.view !== 'chat' ? button(tr('GoBackToConversation'), () => navigatePrimary('chat')) : null,
-          h('button', { type: 'button', className: 'saw-btn saw-rail-toggle', onClick: (e: any) => openDrawer('rail', e), 'aria-haspopup': 'dialog', 'aria-expanded': drawer === 'rail', 'aria-controls': 'saw-drawer' }, tr('GoWorkBrief')))),
-      h('div', { className: 'saw-main-body' }, h('details', { className: 'saw-boundary' }, h('summary', null, h('span', { className: 'saw-safety-dot', 'aria-hidden': true }), tr(workspace?.capabilities?.workerExecution === false ? 'PlanningOnly' : 'ExecutionUnknown')), h('p', null, tr('BoundaryBody'))),
+        h('div', { className: 'saw-breadcrumbs' }, parent ? button(backLabel(parent), goUp, false, { ref: systemCloseRef, className: 'saw-btn saw-parent-link', title: backLabel(parent) }) : null, h('h1', { ref: mainHeadingRef, tabIndex: -1 }, pageTitle)),
+        h('div', { className: 'saw-top-actions' }, home ? chatPicker() : null, h('span', { className: `saw-connection${error ? ' saw-connection-error' : ''}`, title: `${tr('LastSync')}: ${time(lastSync)}` }, h('i', { 'aria-hidden': true }), error ? tr('Disconnected') : workspace ? tr('Connected') : tr('Connecting')), button('↻', () => poke.current(), false, { 'aria-label': tr('Sync'), title: tr('Sync'), className: 'saw-btn saw-icon-btn' }),
+
+          home ? h('button', { type: 'button', className: 'saw-btn saw-rail-toggle', onClick: (e: any) => openDrawer('rail', e), 'aria-haspopup': 'dialog', 'aria-expanded': drawer === 'rail', 'aria-controls': 'saw-drawer' }, tr('GoWorkBrief')) : null)),
+      h('div', { className: 'saw-main-body' }, h('details', { className: 'saw-boundary' }, h('summary', null, h('span', { className: 'saw-safety-dot', 'aria-hidden': true }), tr(workspace?.capabilities?.workerExecution === false ? 'PlanningOnly' : 'ExecutionUnknown')), h('p', null, workspace?.capabilities?.workerExecution ? tr('VerifiedBoundaryBody') : tr('BoundaryBody'))),
       workspace?.model?.available === false ? h('div', { className: 'saw-banner' }, tr('ModelUnavailable')) : null,
             error ? h('div', { className: 'saw-error saw-banner', role: 'alert' }, error, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => poke.current())) : null,
       storageError ? h('div', { className: 'saw-error saw-banner' }, tr('StorageUnavailable')) : null,
       !system ? scopeMutationBanner() : null,
       h('div', { className: 'saw-sr', role: 'status', 'aria-live': 'polite', 'aria-atomic': true }, notice),
-      h('div', { hidden: !!system || mobileTab !== 'overview', className: 'saw-overview-host' }, overviewView()),
+      h('div', { className: 'saw-daily', 'data-pane': home ? homePane : 'all' },
+      home ? h('nav', { className: 'saw-daily-tabs', 'aria-label': tr('WorkspaceView') }, ...['chat', 'work'].map(pane => button(tr(pane === 'work' ? 'GoHomeTasks' : 'GoConversation'), () => setHomePane(pane), false, { key: pane, 'aria-pressed': homePane === pane }))) : null,
+      home && homePane === 'work' ? homeView() : null,
       h('div', { hidden: !!system || mobileTab !== 'projects', className: 'saw-projects-host' }, h(goProjects.Projects, { epoch: workspace?.epoch || '', active: !system && mobileTab === 'projects', scopeRevision: sessionWork?.revision, projectKey: viewRoute.projectKey, sessionId: viewRoute.sessionId, tab: viewRoute.tab, onNavigate: navigateProject, onInspectTarget: inspectSessionQuestions })),
-      h('div', { className: 'saw-workspace', hidden: !!system && !chatSubmode || !['board', 'chat'].includes(mobileTab), 'data-mobile-tab': mobileTab, 'data-review-open': !!planReview || replyOpen },
+      h('div', { className: 'saw-workspace', hidden: !!system && !chatSubmode || !['board', 'chat'].includes(mobileTab) || home && homePane !== 'chat', 'data-mobile-tab': mobileTab, 'data-review-open': !!planReview || replyOpen },
         h('section', { className: 'saw-board-region', 'aria-label': tr('Board') },
           h('div', { className: 'saw-board-head', hidden: !!detailId }, h('h2', null, tr('GoRegisteredWork')),
             h('label', { className: 'saw-search' }, h('span', { className: 'saw-sr' }, tr('Search')), h('input', { type: 'search', value: query, maxLength: 200, placeholder: tr('Search'), onChange: (e: any) => changeFilter(e.target.value, outcome) })),
             h('label', null, h('span', { className: 'saw-sr' }, tr('OutcomeFilter')), h('select', { value: outcome, onChange: (e: any) => changeFilter(query, e.target.value), 'aria-label': tr('OutcomeFilter') }, h('option', { value: '' }, tr('AllOutcomes')), ...['completed', 'failed', 'stopped', 'dropped'].map(key => h('option', { value: key, key }, stateName(key))))),
             button(tr('NewTaskAction'), startTask, !!pendingRequest || !!composer.target || oldDraft, { className: 'saw-btn saw-action-primary' })),
           h('div', { className: 'saw-work-scroll', hidden: !!detailId },
-          h('p', { className: 'saw-meta' }, tr('GoRegisteredWorkHint')),
+          h(goProjects.DirectorySearch, { epoch: workspace?.epoch || '', active: !system && mobileTab === 'board' && !detailId && !outcome && !error, revision: sessionWork?.revision, query, onNavigate: navigateProject }),
+          h(goProjects.WorkItems, { key: JSON.stringify([workspace?.epoch, sessionWork?.revision, query]), epoch: workspace?.epoch || '', active: !system && mobileTab === 'board' && !detailId && !outcome && !error, revision: sessionWork?.revision, query, onTicket: openTaskRecord, onNavigate: navigateProject }),
           h('section', { className: 'saw-ledger' },
-          h('div', { className: 'saw-ledger-head' }, h('h3', null, tr('Board')), h('details', { className: 'saw-scope-details' }, h('summary', { className: 'saw-coverage' }, tr(!boardScopeKnown ? 'CountsScopeUnknown' : board?.filtered ? 'FilteredCounts' : 'AllCounts')), h('p', null, tr(sessionCoverage === 'ready' ? 'SessionWorkCoverageReady' : sessionCoverage === 'partial' ? 'SessionWorkCoveragePartial' : 'SessionWorkCoverageUnavailable')), h('p', null, tr('SessionWorkReadonly')), h('p', null, `${tr('Snapshot')}: ${time(board?.snapshotAt)}`))),
+          h('div', { className: 'saw-ledger-head' }, h('h3', null, tr('Board')), h('details', { className: 'saw-scope-details' }, h('summary', { className: 'saw-coverage' }, tr(!boardScopeKnown ? 'CountsScopeUnknown' : board?.filtered ? 'FilteredCounts' : 'AllCounts')), h('p', null, tr(sessionCoverage === 'ready' ? 'SessionWorkCoverageReady' : sessionCoverage === 'partial' ? 'SessionWorkCoveragePartial' : 'SessionWorkCoverageUnavailable')), h('p', null, `${tr('Snapshot')}: ${time(board?.snapshotAt)}`))),
           boardError ? h('div', { className: 'saw-error saw-banner' }, boardError, ' ', tr('StaleData')) : null,
           boardEmpty ? h('div', { className: 'saw-board-empty' }, h('span', { className: 'saw-empty-mark', 'aria-hidden': true }, '≡'), h('h4', null, tr(!boardScopeKnown ? 'WorkNoReturned' : query || outcome ? 'WorkNoMatch' : 'WorkNoTasks')), h('p', null, tr(!boardScopeKnown ? 'WorkScopePending' : query || outcome ? 'WorkFilterHint' : 'WorkStartHint')), query || outcome ? button(tr('ClearFilters'), showAllTasks) : button(tr('NewTaskAction'), startTask, !!pendingRequest || !!composer.target || oldDraft), h('div', { className: 'saw-flow-labels', 'aria-label': tr('Board') }, ...columns.map(column => h('span', { key: column }, stateName(column))))) :
           h('div', { className: 'saw-registry-list' }, ...columns.map(column => {
@@ -2151,46 +2331,51 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
                   card.disabledReason ? h('span', { className: 'saw-meta saw-card-line' }, tr('ExecutionBlocked')) : null,
                   h('span', { className: 'saw-meta saw-card-line' }, `${tr('LastProgress')}: ${time(card.lastProgressAt)}`), typeof card.acceptance?.passed === 'number' ? h('span', { className: 'saw-meta saw-card-line' }, `${tr('Acceptance')}: ${card.acceptance.passed}/${text(card.acceptance.total)}`) : null),
                   card.attention ? h('p', { className: 'saw-attention' }, tr('InformationNeeded')) : null,
-                  card.allowed?.input === true ? button(tr('Supplement'), () => supplement(card), !!pendingRequest) : null)),
+                  card.allowed?.input === true ? button(tr('Supplement'), () => supplement(card), !!pendingRequest) : null,
+                card.state === 'waiting_human' && goDecisions.TicketReview ? h(goDecisions.TicketReview, { epoch: workspace?.epoch || '', ticketId: card.id, compact: true, onSettled: () => { void readBoard(); if (detailIdRef.current === card.id) void readDetail(card.id) } }) : null)),
                 page?.hasMore ? button(paging === column ? tr('Loading') : tr('MoreTasks'), () => { void loadMoreBoard(column) }, !!paging) : null))
           })))),
-          detailId ? h('section', { className: 'saw-work-detail', role: 'region', 'aria-labelledby': 'saw-detail-title', onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); closeDetail() } } }, h('header', { className: 'saw-detail-head' }, h('h2', { id: 'saw-detail-title' }, item ? displayTitle(item.title) : tr('TaskDetails')), button('×', closeDetail, false, { ref: detailCloseRef, 'aria-label': tr('CloseDetails') })),
+          detailId ? h('section', { className: 'saw-work-detail', role: 'region', 'aria-labelledby': 'saw-detail-title', onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); closeDetail() } } }, h('header', { className: 'saw-detail-head' }, h('h2', { id: 'saw-detail-title' }, item ? displayTitle(item.title) : tr('TaskDetails')), button('×', closeDetail, false, { ref: detailCloseRef, 'aria-label': backLabel(parent) })),
             detailError ? h('div', { className: 'saw-error saw-banner' }, detailError, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => { void readDetail(detailId) })) : null,
             !detail ? h('p', null, tr('Loading')) : h(React.Fragment, null,
               h('nav', { className: 'saw-detail-tabs', 'aria-label': tr('TaskSections') }, ...['overview', 'timeline', 'approvals', 'results'].map(tab => button(tr(({ overview: 'Overview', timeline: 'GoProgress', approvals: 'GoRelationsAndDecisions', results: 'Results' } as any)[tab]), () => chooseDetailTab(tab), false, { key: tab, 'aria-pressed': detailTab === tab }))),
               h('div', { className: 'saw-detail-scroll' },
                 h('details', { className: 'saw-original-request', key: `${detailId}:request` }, h('summary', null, tr('OriginalTaskText')), h('p', { className: 'saw-pre' }, item.title || tr('Untitled'))),
                 detailTab === 'overview' ? h(React.Fragment, null, fields([['State', stopping[item.id] ? tr('Stopping') : stateName(item.state === 'ended' ? item.outcome : item.state)], ['LastProgress', time(item.lastProgressAt)], ['Steps', text(item.budget?.steps)], ['Tokens', text(item.budget?.usage)]]), item.anomaly ? h('p', { className: 'saw-error' }, tr('StateConflict')) : null, item.attention ? valueView(item.attention) : null, briefView(detail.brief), item.originTicket ? fields([['RecreatedFrom', text(item.originTicket)]]) : null, h('details', null, h('summary', null, tr('TechnicalDetails')), fields([['TaskId', h('code', { className: 'saw-fingerprint' }, text(item.id))]]), button(tr('CopyId'), () => { if (navigator.clipboard) void navigator.clipboard.writeText(String(item.id)).then(() => setNotice(tr('Copied')), () => setNotice(tr('CopyFailed'))); else setNotice(tr('CopyFailed')) }))) : null,
-                detailTab === 'timeline' ? h(React.Fragment, null, h('p', { className: 'saw-meta' }, tr('TaskTimelineHint')), h('ol', { className: 'saw-timeline' }, ...array(detail.timeline).map((event: any) => h('li', { key: event.id }, h('time', null, time(event.at)), h('strong', null, text(event.action)), h('small', null, text(event.actor))))), !array(detail.timeline).length ? h('p', null, tr('NoEvents')) : null, detail.timelineCursor ? button(tr('OlderEvents'), () => { void readDetail(detailId, true) }, detailBusy.current) : null) : null,
+                detailTab === 'timeline' ? h(React.Fragment, null, h('ol', { className: 'saw-timeline' }, ...array(detail.timeline).map((event: any) => h('li', { key: event.id }, h('time', null, time(event.at)), h('strong', null, text(event.action)), h('small', null, text(event.actor))))), !array(detail.timeline).length ? h('p', null, tr('NoEvents')) : null, detail.timelineCursor ? button(tr('OlderEvents'), () => { void readDetail(detailId, true) }, detailBusy.current) : null) : null,
                 detailTab === 'approvals' ? h(React.Fragment, null, ...array(detail.approvals).map(approvalView), !array(detail.approvals).length ? h('p', null, tr('NoApprovals')) : null, detail.approvalsNext ? button(tr('MoreApprovals'), () => { detailApprovalsLoaded.current[detailId] = array(detail.approvals).length + 30; void readDetail(detailId) }, detailBusy.current) : null) : null,
                 detailTab === 'results' ? resultView() : null),
               h('footer', { className: 'saw-detail-actions' }, item.state === 'ended' && item.stoppedByHuman === true ? button(tr('RecreateTask'), () => recreate(item), !!pendingRequest || !!composer.draft.trim()) : null, item.allowed?.input === true ? button(tr('Supplement'), () => supplement(item), !!pendingRequest) : null, item.allowed?.stop === true ? button(stopping[item.id] ? tr('Stopping') : tr('StopTask'), () => askConfirm('stop', item, 'stop'), !!stopping[item.id]) : null))) : null),
-        h('section', { className: 'saw-chat', 'aria-label': tr('DeskTitle') }, h('div', { className: 'saw-section-head' }, h('h2', null, tr(activityView === 'history' ? 'DialogueHistory' : 'DeskTitle')), h('div', { className: 'saw-head-actions' }, button(`${tr(activityView === 'history' ? 'BackToDesk' : 'HistoryShort')}${newReplies ? ' •' : ''}`, () => chooseActivity(activityView === 'history' ? 'briefing' : 'history'), false, { className: 'saw-btn saw-text-btn', ref: historyButtonRef }), button(tr('LocateTitle'), () => openSystem('locate'), !!planReview || replyOpen, { className: 'saw-btn saw-text-btn' }), button(tr('ImageDraftTitle'), () => openSystem('images'), !!planReview || replyOpen, { className: 'saw-btn saw-text-btn' }))),
+        h('section', { className: 'saw-chat', 'aria-label': tr('DeskTitle') }, h('div', { className: 'saw-section-head' }, h('h2', null, tr(activityView === 'history' ? 'GoConversation' : 'GoBriefing')), h('div', { className: 'saw-head-actions' }, button(`${tr(activityView === 'history' ? 'GoBriefing' : 'GoBackToConversation')}${newReplies ? ' •' : ''}`, () => chooseActivity(activityView === 'history' ? 'briefing' : 'history'), false, { className: 'saw-btn saw-text-btn', ref: historyButtonRef }), button(tr('LocateTitle'), () => openSystem('locate'), !!planReview || replyOpen, { className: 'saw-btn saw-text-btn' }), button(tr('ImageDraftTitle'), () => openSystem('images'), !!planReview || replyOpen, { className: 'saw-btn saw-text-btn' }))),
           h('div', { className: 'saw-chat-inner' },
+          home && !planReview && !replyOpen ? previewContext() : null,
             activityView === 'history' && array(workspace?.archiveEpochs).length ? h('label', { className: 'saw-history-selector' }, tr('HistoryGroup'), h('select', { value: historyEpoch, disabled: !!planReview || replyOpen, onChange: (e: any) => { const epoch = e.target.value; historyRef.current = epoch; setHistoryEpoch(epoch); autoScroll.current = true; setHistoryError(''); void readConversation(epoch) } }, h('option', { value: workspace.epoch }, tr('CurrentConversation')), ...array(workspace.archiveEpochs).map((row: any, index: number) => h('option', { value: row.epoch, key: row.epoch }, `${tr('ArchivedConversation')} ${index + 1} · ${time(row.createdAt)}`)))) : null,
           archive ? h('p', { className: 'saw-banner' }, tr('ArchiveReadonly')) : null,
           historyError ? h('p', { className: 'saw-error' }, historyError, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => { void readConversation(historyEpoch) })) : null,
           h('div', { className: 'saw-messages', inert: planReview || replyOpen ? true : undefined, ref: messagesRef, onScroll: (e: any) => { const node = e.currentTarget; autoScroll.current = node.scrollHeight - node.scrollTop - node.clientHeight < 80 }, 'aria-label': tr(activityView === 'briefing' ? 'DeskTitle' : 'ConversationHistory') },
-            chatSubmode ? h('section', { className: 'saw-chat-context' }, button(tr('GoBackToConversation'), () => navigatePrimary('chat')), system === 'locate' ? locateView(Object.values(sessionActions as Record<string, any>).some(row => row.pending) ? sessionActionView : undefined, imageLocateEntry) : imageDraftView(), system === 'locate' ? deliveryConfirmationView(!archive && !oldDraft && !pendingRequest && !composer.target && !composer.origin && !!composer.draft.trim()) : null) : null,
+            chatSubmode ? h('section', { className: 'saw-chat-context' }, system === 'locate' ? locateView(Object.values(sessionActions as Record<string, any>).some(row => row.pending) ? sessionActionView : undefined, imageLocateEntry) : imageDraftView(), system === 'locate' ? deliveryConfirmationView(!archive && !oldDraft && !pendingRequest && !composer.target && !composer.origin && !!composer.draft.trim()) : null) : null,
             activityView === 'briefing' ? briefingView() : h(React.Fragment, null,
             latestAssistant ? button(tr('ReadLatestReply'), openReply, false, { className: 'saw-btn saw-text-btn' }) : null,
-            h('details', { className: 'saw-history-info' }, h('summary', null, tr('HistoryInfo')), h('p', { className: 'saw-meta' }, tr('HistoryRecordHint'))),
             currentMessages?.hasMore && currentMessages.nextBefore ? button(tr('OlderMessages'), () => { const node = messagesRef.current; if (node) historyAnchor.current = { epoch: historyEpoch, top: node.scrollTop, height: node.scrollHeight }; void readConversation(historyEpoch, currentMessages.nextBefore) }, historyBusy.current) : null,
-            !currentMessages ? h('p', { className: 'saw-meta' }, historyError ? tr('HistoryUnavailable') : tr('Connecting')) : !array(currentMessages.items).length ? h('div', { className: 'saw-empty' }, h('h3', null, tr('StartHere')), h('p', null, tr('StartHint'))) : null,
-            ...array(currentMessages?.items).map((message: any) => h('article', { className: `saw-message saw-message-${message.kind}`, key: message.id }, h('div', { className: 'saw-message-head' }, h('strong', null, stateName(message.kind)), h('time', null, time(message.at))), message.kind === 'assistant' ? h('div', { className: 'saw-pre' }, ...markdownView(message.text)) : h('p', { className: 'saw-pre' }, message.text), message.stage ? h('details', { className: 'saw-message-technical' }, h('summary', null, tr('TechnicalDetails')), h('small', { className: 'saw-meta' }, `${tr('DeliveryStage')}: ${stateName(message.stage)}`)) : null)),
+            !currentMessages ? h('p', { className: 'saw-meta' }, historyError ? tr('HistoryUnavailable') : tr('Connecting')) : !array(currentMessages.items).length ? h('div', { className: 'saw-empty' }, h('h3', null, tr('StartHere'))) : null,
+            ...array(currentMessages?.items).map((message: any) => {
+              const feedback = message.kind === 'user' ? chatFeedback(message) : ''
+              return h('article', { className: `saw-message saw-message-${message.kind}`, key: message.id }, h('div', { className: 'saw-message-head' }, h('strong', null, stateName(message.kind)), h('time', null, time(message.at))), message.kind === 'assistant' ? h('div', { className: 'saw-pre' }, ...markdownView(message.text)) : h('p', { className: 'saw-pre' }, message.text), feedback ? h('p', { className: 'saw-meta', role: 'status' }, feedback) : null, message.stage ? h('details', { className: 'saw-message-technical' }, h('summary', null, tr('TechnicalDetails')), h('small', { className: 'saw-meta' }, `${tr('DeliveryStage')}: ${stateName(message.stage)}`)) : null)
+            }),
             !archive && pendingPlans.length ? h('section', { className: 'saw-plan-references' }, h('h3', null, tr('GoPlansForReview')), ...pendingPlans.map(plan => button(displayTitle(plan.brief?.goal || tr('Untitled')), () => openPlan(plan), false, { key: plan.planId }))) : null)),
           planReview ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('ReviewPlan'), onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); setPlanReview('') } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('ReviewPlan')), button('×', () => setPlanReview(''), false, { ref: planFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, reviewingPlan ? admissionView(reviewingPlan) : h('p', null, tr('PlanChanged')))) : null,
           replyOpen && latestAssistant ? h('section', { className: 'saw-inspector', role: 'dialog', 'aria-modal': false, 'aria-label': tr('CoordinatorReplied'), onKeyDown: (e: any) => { if (e.key === 'Escape') { e.stopPropagation(); setReplyOpen(false) } } }, h('header', { className: 'saw-detail-head' }, h('h3', null, tr('CoordinatorReplied')), button('×', () => setReplyOpen(false), false, { ref: replyFocus, 'aria-label': tr('CloseDetails') })), h('div', { className: 'saw-inspector-scroll' }, h('div', { className: 'saw-pre' }, ...markdownView(latestAssistant.text)), h('small', { className: 'saw-meta' }, time(latestAssistant.at))), h('footer', { className: 'saw-detail-actions' }, button(tr('Reply'), () => { inspectorReturnToInput.current = true; setReplyOpen(false); replyToCoordinator() }, !!pendingRequest || !!composer.target || !!composer.draft.trim() || oldDraft, { title: tr('ReplyKeepsDraft') }))) : null))),
-      (system || Object.keys(goPanels).length) ? h('section', { className: 'saw-system saw-primary-panel', hidden: !system || chatSubmode, role: 'region', 'aria-labelledby': 'saw-primary-title', onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); backSystem() } } }, h('header', { className: 'saw-detail-head' }, h('h2', { id: 'saw-primary-title' }, tr(system === 'todo' ? 'Todo' : system === 'settings' ? 'Settings' : system === 'decisions-home' ? 'YourDecisions' : system === 'scope' ? 'ScopeManagement' : system === 'locate' ? 'LocateTitle' : system === 'images' ? 'ImageDraftTitle' : system === 'stage-models' ? 'GoStageModels' : system === 'decisions' ? 'GoBusinessQuestions' : 'System')), button(tr('BackToDesk'), backSystem, false, { ref: systemCloseRef, 'aria-label': tr('CloseSystem') })), scopeMutationBanner(), systemError ? h('div', { className: 'saw-error saw-banner' }, systemError, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => { void readSystem() })) : null, h('div', { className: 'saw-system-scroll' }, systemContent(),
+      (system || Object.keys(goPanels).length) ? h('section', { className: 'saw-system saw-primary-panel', hidden: !system || chatSubmode, role: 'region', 'aria-labelledby': 'saw-primary-title', onKeyDown: (e: any) => { if (e.key === 'Escape' && !confirmation) { e.stopPropagation(); backSystem() } } }, h('h2', { className: 'saw-sr', id: 'saw-primary-title' }, pageTitle), scopeMutationBanner(), systemError ? h('div', { className: 'saw-error saw-banner' }, systemError, ' ', tr('StaleData'), ' ', button(tr('Retry'), () => { void readSystem() })) : null, h('div', { className: 'saw-system-scroll' }, systemContent(),
         goPanels['stage-models'] ? h('div', { hidden: system !== 'stage-models' }, h(goSettings.StageModels, { epoch: workspace?.epoch || '', active: system === 'stage-models' })) : null,
         goPanels.decisions ? h('div', { hidden: system !== 'decisions' }, h(goDecisions.Decisions, { epoch: workspace?.epoch || '', active: system === 'decisions', located: sessionWork?.revision && Object.hasOwn(decisionLocations, viewRoute.id) && decisionLocations[viewRoute.id]?.revision === sessionWork.revision ? decisionLocations[viewRoute.id] : null })) : null)) : null,
-      h('form', { className: 'saw-composer', hidden: !showComposer, onPaste: pasteDraftImages, inert: mobileTab === 'chat' && (!system || chatSubmode) && (planReview || replyOpen) ? true : undefined, onSubmit: (e: any) => { e.preventDefault(); if (!imageFlow) void submit() } },
+      h('form', { className: 'saw-composer', hidden: !showComposer || home && homePane !== 'chat', onPaste: pasteDraftImages, inert: mobileTab === 'chat' && (!system || chatSubmode) && (planReview || replyOpen) ? true : undefined, onSubmit: (e: any) => { e.preventDefault(); if (!imageFlow) void submit() } },
         h('div', { className: 'saw-compose-support' },
           workspace && workspace.capabilities?.send !== true ? h('p', { className: 'saw-meta', role: 'status' }, tr('SendUnavailable')) : null,
           array(workspace?.archiveEpochs).length ? h('label', { className: 'saw-history-selector' }, tr('DraftGroup'), h('select', { value: draftEpoch, disabled: sending, onChange: (e: any) => chooseDraftEpoch(e.target.value) }, h('option', { value: workspace.epoch }, tr('CurrentDraft')), ...array(workspace.archiveEpochs).map((row: any, index: number) => h('option', { value: row.epoch, key: row.epoch }, `${tr('ArchivedDraft')} ${index + 1}`)))) : null,
           oldDraft ? h('p', { className: 'saw-banner' }, tr('OldDraftHint')) : null,
           h('div', { className: 'saw-compose-toolbar' },
-            !composer.target ? h('div', { className: 'saw-compose-modes', role: 'group', 'aria-label': tr('MessageIntent') }, button(tr('PlanMode'), () => updateComposer({ intent: 'new-task', origin: null }), sending || !!pendingRequest || archive || oldDraft, { 'aria-pressed': composer.intent === 'new-task' }), button(tr('AskMode'), () => updateComposer({ intent: 'message', origin: null }), sending || !!pendingRequest || archive || oldDraft, { 'aria-pressed': composer.intent === 'message' })) : null,
+          !home && showComposer ? chatPicker() : null,
+            !composer.target && !pendingRequest && !imageFlow && composer.intent === 'new-task' ? button(tr('GoPlanDraftChip') + ' ×', () => updateComposer({ intent: 'message', origin: null }), sending || archive || oldDraft, { 'aria-label': tr('GoReturnToChat') }) : null,
             imageFlow ? null : button(tr('GoLocateFromDraft'), locateFromComposer, locateFromDraftDisabled),
             h('label', { className: 'saw-btn' }, tr('ImagePick'), h('input', { type: 'file', className: 'saw-sr', accept: 'image/png', multiple: true, disabled: sending || !!pendingRequest || archive || oldDraft || !!imageBusy, onChange: (event: any) => { const files = Array.from(event.target.files || []); event.target.value = ''; void addDraftImages(files) } }))),
           composerImages.length ? h('div', { className: 'saw-compose-attachments' }, ...composerImages.map((row, index) => h('div', { className: 'saw-compose-attachment', key: row.id },
@@ -2206,10 +2391,11 @@ export function createWorkspacePage(React: any, request: (path: string, body?: a
         h('div', { className: 'saw-compose-footer' },
           composerCaption ? h('div', { className: 'saw-chip' }, h('span', { className: 'saw-compose-recipient saw-compose-target-title', title: composerCaption }, `${tr('SupplementTo')}: ${composerCaption}`), composer.target ? button('×', () => updateComposer({ target: null }), sending || !!pendingRequest, { 'aria-label': tr('CancelTarget') }) : null) : h('small', { className: 'saw-compose-recipient' }, tr('GoCoordinatorRecipient')),
           imageFlow ? null : h('small', { id: 'saw-input-help', className: 'saw-meta' }, tr('KeyboardHint')),
+          !imageFlow && !pendingRequest && !composer.target && composer.intent === 'message' ? button(tr('GeneratePlan'), () => { void submit(false, true) }, sending || archive || oldDraft || !composer.draft.trim() || modelLocked || !!imageBusy || workspace?.capabilities?.send !== true, { className: 'saw-btn saw-text-btn' }) : null,
           composerImages.length ? (locateFromDraftDisabled || imageNeedsReconcile ? button(tr('GoManageImages'), () => openSystem('images'), false, { className: 'saw-btn saw-send', 'aria-describedby': 'saw-compose-image-help' }) : button(tr('GoChooseImageConversation'), locateFromComposer, false, { className: 'saw-btn saw-send', 'aria-describedby': 'saw-compose-image-help' }))
-            : !pendingRequest ? h('button', { type: 'submit', className: 'saw-btn saw-send', disabled: sending || archive || oldDraft || !composer.draft.trim() || !!imageBusy || workspace?.capabilities?.send !== true }, sending ? tr('Sending') : tr(composer.target ? 'SendInput' : composer.intent === 'new-task' ? 'GeneratePlan' : 'Send')) : null))),
-      h('footer', { className: 'saw-page-footer' }, h('span', null, tr('GoShellBoundary')), h('span', null, `${tr('LastSync')}: ${time(lastSync)}`))),
-      h('aside', { className: 'saw-rail', 'aria-labelledby': 'saw-rail-title' }, h('header', { className: 'saw-rail-head' }, h('h2', { id: 'saw-rail-title' }, tr('GoWorkBrief'))), drawer === 'rail' ? null : railContent()),
+            : !pendingRequest ? h('button', { type: 'submit', className: 'saw-btn saw-send', disabled: sending || archive || oldDraft || !composer.draft.trim() || modelLocked || !!imageBusy || workspace?.capabilities?.send !== true }, sending ? tr('Sending') : tr(composer.target ? 'SendInput' : composer.intent === 'new-task' ? 'GeneratePlan' : 'Send')) : null)))),
+      h('footer', { className: 'saw-page-footer' }, h('span', null, `${tr('LastSync')}: ${time(lastSync)}`))),
+      h('aside', { className: 'saw-rail', hidden: !home, 'aria-labelledby': 'saw-rail-title' }, h('header', { className: 'saw-rail-head' }, h('h2', { id: 'saw-rail-title' }, tr('GoWorkBrief'))), home ? railContent() : null),
       h('dialog', { id: 'saw-drawer', className: 'saw-drawer', ref: drawerRef, 'data-kind': drawer, 'aria-labelledby': 'saw-drawer-title', onCancel: (event: any) => { event.preventDefault(); closeDrawer() }, onClick: (event: any) => { if (event.target === event.currentTarget) closeDrawer() } }, drawer ? h('div', { className: 'saw-drawer-sheet' },
         h('header', { className: 'saw-drawer-head' }, h('h2', { id: 'saw-drawer-title' }, tr(drawer === 'nav' ? 'GoNavigation' : 'GoWorkBrief')), button('×', closeDrawer, false, { 'aria-label': tr(drawer === 'nav' ? 'GoCloseNavigation' : 'GoCloseWorkBrief') })),
         drawer === 'nav' ? h('div', { className: 'saw-drawer-nav' }, primaryNavigation()) : railContent()) : null),

@@ -6,14 +6,14 @@ export function createGoDecisions(React: any, request: (path: string, body?: any
   const idValid = (value: any) => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,199}$/.test(value) && !value.includes('://')
   const plain = (value: any) => value && typeof value === 'object' && !Array.isArray(value)
   const labels: Record<string, string> = {
-    Close: '封存未确认的原记录ID（不停止会话）', CloseConfirm: '再次确认：仅封存原ID，不投递答案', CloseBoundary: '仅当原ID尚无记录时封存；不停止、撤销或批准任何操作。保留原题、答案与回执证据，不换ID、不重新核对。', CloseUnknown: '封存回执未确认；保留原ID与封存请求，只能手动查询原操作状态，不视为已封存。', Closed: '原记录ID已持久封存，未投递；不代表停止、撤销或批准',
-    Title: '业务问题', Boundary: '答案会提交到 Host 的精确 continued 题通道；受理不代表完成、已读或操作批准。跳过不是同意。', Locate: '请先明确定位一个当前受管会话，才能读取它的原问题。', Read: '读取当前目标问题', Loading: '正在核对…', Failed: '未确认结果，请手动查询原操作状态；不会自动重试或重新投递。', Changed: '目标或题目版本已变化，请重新读取；旧草稿仅保留为证据，不用于当前问题。', Empty: '当前投影没有活动问题；这不代表所有类型的问题或审批都已覆盖。',
-    Coverage: '本列表只覆盖两类：Host 稳定投影的 timed 问题与 Go 自家审批。legacy blocking 问题与通用操作审批不在本处，明确未覆盖。',
-    Uncovered: '明确未覆盖（请回原会话处理）',
-    UncoveredLegacy: 'legacy blocking 问题（无稳定投影）',
-    UncoveredApproval: 'DSH 通用操作审批（无集中投影）',
-    Partial: '问题投影不完整，不能核对答案。', Cold: '会话不是完整 live 投影；这里只显示原题，不能核对答案。', Open: '此问题尚在原 waterfall 中，必须回原会话处理，不能在此代答。', Blocked: '此目标当前不能作答：投影不完整、不是 live，或 Host 回答适配器不可用。', Calls: '问题组', Details: '查看原问题与答案草稿', Back: '返回问题列表', Original: '不可信原问题', Suggested: '建议选项（不是批准）', Custom: '自行说明 / 另一种方案', Conditions: '补充条件', CancelConditions: '取消补充（保留草稿、不提交隐藏内容）', Skip: '明确跳过此题（不代表同意）', Choose: '请为每题选择建议、自行说明或明确跳过。', Check: '提交答案到 Host（受理不等于完成）', Status: '查询原操作状态（不重投）', Unknown: '回执未确认；原请求与答案保留，只能查询同一 action，不能换ID或重投。', OldEpoch: '这是旧 epoch 的未决操作，此处不能恢复或查询；请人工核实原会话。', History: '原操作与只读证据', Receipt: '原始精确回执', Pending: '等待精确回执', Recorded: '已持久记录，尚未投递', Rejected: 'Host 明确拒绝，未排队答案；同一 action 不会重发', Accepted: '目标持久受理已确认，不代表完成、已读或批准',
-    HostAccepted: 'Host 已受理（答案已排队进入会话），不代表已进入会话、完成、已读或批准；不会自动重发。', DispatchUnknown: '投递结果未知，仅允许对账', NewDraft: '显式新建空白答案草稿（保留原回执）', NoCopy: '新草稿不继承旧答案或旧批准；必须重新选择并核对。', Unresolved: '仍有原操作结果未定，不能新建或核对另一答案。', Limit: '答案文本超出字节限制或含空字符，未发送请求。', Target: '精确处理目标', Snapshot: '问题快照', Version: '版本', NotFound: '未找到原回执，不证明没有记录或投递；保留原ID，不自动重发。', Invalid: 'Host响应不完整或相互矛盾，未作为成功回执。', Selections: '已选择的原建议', Answer: '原始答案', Skipped: '明确跳过', NoSummary: '没有原始答案', Cancel: '返回',
+    Close: '封存未确认的请求', CloseConfirm: '确认封存，不发送答案', CloseBoundary: '仅封存无记录的请求，不停止、撤销或批准操作。', CloseUnknown: '封存回执未确认；保留原ID与封存请求，只能手动查询原操作状态，不视为已封存。', Closed: '原记录ID已持久封存，未投递；不代表停止、撤销或批准',
+    Title: '待答问题', Boundary: '回答不是操作授权，跳过不代表同意。', Locate: '请先明确定位一个当前受管会话，才能读取它的原问题。', Read: '读取当前目标问题', Loading: '正在核对…', Failed: '未确认提交结果，请查询状态。', Changed: '目标或题目版本已变化，请重新读取；旧草稿仅保留为证据，不用于当前问题。', Empty: '当前会话暂无待答问题。',
+    Coverage: '其他问题和操作审批请回原会话处理。',
+    Uncovered: '请回原会话处理',
+    UncoveredLegacy: '其他会话问题',
+    UncoveredApproval: '操作审批',
+    Partial: '问题加载不完整，暂时无法作答。', Cold: '会话状态不完整，仅可查看。', Open: '请在原会话中回答。', Blocked: '请在原会话中回答。', Calls: '问题组', Details: '查看原问题与答案草稿', Back: '返回问题列表', Original: '不可信原问题', Suggested: '建议选项（不是批准）', Custom: '自行说明 / 另一种方案', Conditions: '补充条件', CancelConditions: '取消补充（保留草稿、不提交隐藏内容）', Skip: '跳过此题（不代表同意）', Choose: '请选择或填写答案。', Check: '提交答案', Status: '查询状态', Unknown: '提交结果待确认，请查询原请求，不要重发。', OldEpoch: '旧会话的请求，请在原会话核实。', History: '原操作与只读证据', Receipt: '原始精确回执', Pending: '等待精确回执', Recorded: '已持久记录，尚未投递', Rejected: 'Host 明确拒绝，未排队答案；同一 action 不会重发', Accepted: '已受理，尚未确认完成或批准。',
+    HostAccepted: '答案已排队，不代表已读、完成或批准。', DispatchUnknown: '投递结果未知，仅允许对账', NewDraft: '新建空白草稿', NoCopy: '新草稿不继承旧答案或旧批准；必须重新选择并核对。', Unresolved: '仍有原操作结果未定，不能新建或核对另一答案。', Limit: '答案文本超出字节限制或含空字符，未发送请求。', Target: '目标会话', Snapshot: '问题快照', Version: '版本', NotFound: '未找到原回执，不证明没有记录或投递；保留原ID，不自动重发。', Invalid: 'Host响应不完整或相互矛盾，未作为成功回执。', Selections: '已选择的原建议', Answer: '原始答案', Skipped: '明确跳过', NoSummary: '没有原始答案', Cancel: '返回',
   }
   const tr = (key: string) => { const id = `wGoDecision${key}`, value = typeof t === 'function' ? t(id) : id; return typeof value === 'string' && value !== id ? value : labels[key] || key }
   const button = (title: string, onClick: () => void, disabled = false, extra: any = {}) => h('button', { type: 'button', className: 'saw-btn', onClick, disabled, ...extra }, title)
@@ -67,6 +67,105 @@ export function createGoDecisions(React: any, request: (path: string, body?: any
     const keys = ['version', 'epoch', 'requestId', 'actionId', 'target', 'callId', 'snapshot', 'digest', 'seq', 'at', 'updatedAt', 'state', 'bindingVerified', 'durable', 'accepted', 'executed', 'completed', 'approval', 'disposition', 'code']
     if (entry.closeRequested !== true || !input || previous && previous.state !== 'closed' || !exact(receipt, keys) || receipt.version !== 1 || ['epoch', 'requestId', 'actionId', 'callId'].some(key => receipt[key] !== input[key]) || !exact(receipt.target, ['sessionId', 'scopeRevision', 'factRevision']) || ['sessionId', 'scopeRevision', 'factRevision'].some(key => receipt.target[key] !== input.target[key]) || !exact(receipt.snapshot, ['asOfSeq', 'revision']) || receipt.snapshot.asOfSeq !== input.snapshot.asOfSeq || receipt.snapshot.revision !== input.snapshot.revision || !hashValid(receipt.digest) || receipt.digest !== entry.digest || receipt.seq !== 1 || !Number.isSafeInteger(receipt.at) || receipt.at < 0 || receipt.at > Date.now() || receipt.updatedAt !== receipt.at || receipt.state !== 'closed' || receipt.bindingVerified !== false || receipt.durable !== true || receipt.accepted !== false || receipt.executed !== null || receipt.completed !== null || receipt.approval !== false || receipt.disposition !== 'closed-before-dispatch' || receipt.code !== 'session_decision_id_closed') return false
     return !previous || receipt.at === previous.at && receipt.updatedAt === previous.updatedAt
+  }
+  // Ticket report review is a separate, owner-only fence. Status is read-only.
+  const reviewLabels: Record<string, string> = {
+    Title: '待验收报告', Status: '验收状态', Pending: '等待人工验收', Accepted: '已验收', Returned: '已退回', Supplemented: '已要求补充',
+    Report: '执行报告', Done: '完成项', Todo: '剩余项', Checks: '验收检查', Risks: '风险', NeedHuman: '需要你的决定',
+    Accept: '接受报告', Return: '退回报告', Supplement: '要求补充', Reason: '原因（可选）', Refresh: '刷新状态', Loading: '正在读取验收状态…',
+    Unavailable: '验收状态暂不可用', Stale: '报告已过期或任务已变化，请刷新后核对。', NotAcceptable: '报告尚未满足接受条件；可退回或要求补充。',
+    Failed: '验收操作未确认；请刷新同一任务状态。', NoReport: '没有可展示的结构化报告。', NoItems: '无', Fence: '精确验收围栏',
+    NoReview: '当前任务没有待验收报告。',
+  }
+  const reviewLabel = (key: string) => {
+    const id = `wTicketReview${key}`, value = typeof t === 'function' ? t(id) : id
+    return typeof value === 'string' && value !== id ? value : reviewLabels[key] || key
+  }
+  const validReview = (value: any) => value === null || plain(value) && ['pending', 'accepted', 'returned', 'supplement_requested'].includes(value.state)
+    && idValid(value.assignmentId) && hashValid(value.reportRevision) && (value.reason === undefined || typeof value.reason === 'string')
+  const validTicketReviewStatus = (value: any, ticketId: string) => plain(value) && value.ticketId === ticketId
+    && typeof value.ticketState === 'string' && (value.outcome === null || typeof value.outcome === 'string')
+    && validReview(value.review) && (value.report === null || plain(value.report)) && typeof value.canAccept === 'boolean'
+  const ticketReviewStatusPayload = (epoch: string, ticketId: string) => idValid(epoch) && idValid(ticketId)
+    ? { action: 'status', epoch, ticketId } : null
+  const ticketReviewPayload = (action: string, epoch: string, ticketId: string, review: any, reason?: string) => {
+    if (!['accept', 'return', 'supplement'].includes(action) || !idValid(epoch) || !idValid(ticketId) || !plain(review)
+      || review.state !== 'pending' || !idValid(review.assignmentId) || !hashValid(review.reportRevision)) return null
+    const trimmed = typeof reason === 'string' ? reason.trim() : ''
+    return { action, epoch, ticketId, assignmentId: review.assignmentId, reportRevision: review.reportRevision, ...(trimmed ? { reason: trimmed } : {}) }
+  }
+  const reviewStateText = (state: any) => ({ pending: reviewLabel('Pending'), accepted: reviewLabel('Accepted'), returned: reviewLabel('Returned'), supplement_requested: reviewLabel('Supplemented') } as any)[state] || reviewLabel('Unavailable')
+
+  function TicketReview(props: { epoch: string; ticketId: string; compact?: boolean; onSettled?: (value: any) => void }) {
+    const [state, setState] = React.useState(null as any)
+    const [busy, setBusy] = React.useState(false)
+    const [error, setError] = React.useState('')
+    const [reason, setReason] = React.useState('')
+    const mounted = React.useRef(false)
+    const operation = React.useRef(null as any)
+    const callback = React.useRef(props.onSettled)
+    callback.current = props.onSettled
+    const identity = ticketReviewStatusPayload(props.epoch, props.ticketId)
+    const message = (cause: any) => cause?.code === 'ticket_review_stale' ? reviewLabel('Stale') : cause?.code === 'ticket_report_not_acceptable' ? reviewLabel('NotAcceptable') : reviewLabel('Failed')
+    const readStatus = async () => {
+      if (!identity || operation.current) return
+      const controller = new AbortController(), current = { controller }
+      operation.current = current; setBusy(true); setError('')
+      try {
+        const next = await request('ticket-review', identity, controller.signal)
+        if (!validTicketReviewStatus(next, props.ticketId)) throw new Error('invalid_ticket_review_status')
+        if (!mounted.current || operation.current !== current) return
+        setState(next)
+      } catch (cause: any) {
+        if (mounted.current && cause?.name !== 'AbortError' && operation.current === current) setError(message(cause))
+      } finally {
+        if (operation.current === current) { operation.current = null; if (mounted.current) setBusy(false) }
+      }
+    }
+    const decide = async (action: string) => {
+      const payload = ticketReviewPayload(action, props.epoch, props.ticketId, state?.review, reason)
+      if (!payload || operation.current || !state || state.ticketState !== 'waiting_human') return
+      const controller = new AbortController(), current = { controller }
+      operation.current = current; setBusy(true); setError('')
+      try {
+        const next = await request('ticket-review', payload, controller.signal)
+        if (!validTicketReviewStatus(next, props.ticketId)) throw new Error('invalid_ticket_review_receipt')
+        if (!mounted.current || operation.current !== current) return
+        setState(next); setReason(''); callback.current?.(next)
+      } catch (cause: any) {
+        if (mounted.current && cause?.name !== 'AbortError' && operation.current === current) setError(message(cause))
+      } finally {
+        if (operation.current === current) { operation.current = null; if (mounted.current) setBusy(false) }
+      }
+    }
+    React.useEffect(() => {
+      mounted.current = true; setState(null); setReason('')
+      if (identity) void readStatus()
+      else setError(reviewLabel('Unavailable'))
+      return () => { mounted.current = false; operation.current?.controller.abort(); operation.current = null }
+    }, [props.epoch, props.ticketId])
+    const review = state?.review
+    const pending = !!state && state.ticketState === 'waiting_human' && review?.state === 'pending' && !!ticketReviewPayload('accept', props.epoch, props.ticketId, review)
+    const report = state?.report
+    const list = (key: string, values: any) => Array.isArray(values) ? h('section', { className: 'saw-ticket-review-list', key }, h('strong', null, reviewLabel(key)), values.length ? h('ul', { className: 'saw-list' }, ...values.map((value: any, index: number) => h('li', { key: index }, typeof value === 'string' ? value : JSON.stringify(value)))) : h('p', { className: 'saw-meta' }, reviewLabel('NoItems'))) : null
+    const reportView = report ? h('details', { className: 'saw-ticket-review-report', open: !props.compact }, h('summary', null, reviewLabel('Report')),
+      report.state ? h('p', { className: 'saw-meta' }, String(report.state)) : null,
+      list('Done', report.done), list('Todo', report.todo), list('Risks', report.risks), list('NeedHuman', report.needHuman),
+      Array.isArray(report.acceptance) ? h('section', { className: 'saw-ticket-review-list' }, h('strong', null, reviewLabel('Checks')), h('ul', { className: 'saw-checks' }, ...report.acceptance.map((check: any, index: number) => h('li', { key: index }, h('div', { className: 'saw-check-heading' }, h('strong', null, typeof check?.id === 'string' ? check.id : reviewLabel('Unavailable')), h('span', { className: 'saw-badge' }, typeof check?.result === 'string' ? check.result : reviewLabel('Unavailable'))), typeof check?.evidence === 'string' && check.evidence ? h('p', { className: 'saw-pre' }, check.evidence) : h('p', { className: 'saw-meta' }, reviewLabel('NoReport')))))) : null) : h('p', { className: 'saw-meta' }, reviewLabel('NoReport'))
+    return h('section', { className: `saw-ticket-review${props.compact ? ' saw-ticket-review-compact' : ''}`, 'aria-label': reviewLabel('Title') },
+      h('div', { className: 'saw-ticket-review-head' }, h('strong', null, review ? reviewLabel('Title') : state ? reviewLabel('NoReview') : reviewLabel('Title')), review ? h('span', { className: 'saw-badge' }, reviewStateText(review.state)) : null),
+      state ? h('p', { className: 'saw-meta' }, `${reviewLabel('Status')}: ${state.ticketState}${state.outcome ? ` · ${state.outcome}` : ''}`) : null,
+      error ? h('p', { className: 'saw-error', role: 'alert' }, error) : null,
+      busy && !state ? h('p', { className: 'saw-meta', role: 'status' }, reviewLabel('Loading')) : null,
+      review && pending ? h('p', { className: 'saw-meta saw-fingerprint' }, `${reviewLabel('Fence')}: ${review.assignmentId} · ${review.reportRevision}`) : null,
+      review && review.state === 'pending' && !state.canAccept ? h('p', { className: 'saw-error' }, reviewLabel('NotAcceptable')) : null,
+      reportView,
+      pending ? h('textarea', { rows: props.compact ? 2 : 3, maxLength: 2000, value: reason, disabled: busy, onChange: (event: any) => setReason(event.target.value), placeholder: reviewLabel('Reason'), 'aria-label': reviewLabel('Reason') }) : null,
+      h('div', { className: 'saw-ticket-review-actions' },
+        button(reviewLabel('Refresh'), () => { void readStatus() }, busy),
+        pending ? button(reviewLabel('Accept'), () => { void decide('accept') }, busy || state.canAccept !== true) : null,
+        pending ? button(reviewLabel('Return'), () => { void decide('return') }, busy) : null,
+        pending ? button(reviewLabel('Supplement'), () => { void decide('supplement') }, busy) : null))
   }
 
   function Decisions(props: { epoch: string; active: boolean; located: any }) {
@@ -187,8 +286,6 @@ export function createGoDecisions(React: any, request: (path: string, body?: any
       evidence ? h(React.Fragment, null, button(tr('Back'), () => setHistory('')), evidenceView(evidence)) : selectedCall ? h(React.Fragment, null,
         button(tr('Back'), () => { selectedRef.current = ''; setSelected('') }, busy), h('p', { className: 'saw-meta' }, `${tr('Target')}: ${current!.title} · ${current!.target.sessionId}`), h('p', { className: 'saw-meta' }, `${tr('Snapshot')}: ${list.asOfSeq} · ${list.snapshotRevision}`),
         !list.complete ? h('p', { className: 'saw-error' }, tr('Partial')) : list.availability !== 'live' ? h('p', { className: 'saw-error' }, tr('Cold')) : selectedCall.state !== 'continued' ? h('p', { className: 'saw-error' }, tr('Open')) : list.canAnswer !== true ? h('p', { className: 'saw-error' }, tr('Blocked')) : null,
-        h('p', { className: 'saw-meta' }, tr('Coverage')),
-        h('section', { className: 'saw-box', 'aria-label': tr('Uncovered') }, h('h4', null, tr('Uncovered')), h('p', { className: 'saw-meta' }, tr('UncoveredLegacy')), h('p', { className: 'saw-meta' }, tr('UncoveredApproval'))),
         ...selectedCall.questions.map((question: any) => { const answer = entry?.form && Object.hasOwn(entry.form, question.id) ? entry.form[question.id] : emptyAnswer(), optionsKey = JSON.stringify(answer.selected), adding = answer.mode === 'options' && answer.adding[optionsKey]; return h('fieldset', { className: 'saw-box', key: question.id, disabled: !canEdit }, h('legend', null, question.header || tr('Original')), h('p', { className: 'saw-pre' }, question.question), question.detail ? h('p', { className: 'saw-pre' }, question.detail) : null,
           ...array(question.options).map((option: any, index: number) => h('label', { className: 'saw-setting', key: index }, h('input', { type: question.multiSelect ? 'checkbox' : 'radio', name: `go-decision:${selected}:${question.id}`, checked: answer.mode === 'options' && answer.selected.includes(option.label), onChange: () => editAnswer(question.id, 'option', option.label) }), option.label, option.description ? h('p', { className: 'saw-meta' }, option.description) : null)),
           h('label', null, h('input', { type: 'radio', name: `go-decision:${selected}:${question.id}`, checked: answer.mode === 'custom', onChange: () => editAnswer(question.id, 'mode', 'custom') }), tr('Custom')),
@@ -202,5 +299,5 @@ export function createGoDecisions(React: any, request: (path: string, body?: any
         unresolved() ? h('p', { className: 'saw-error' }, tr('Unresolved')) : null,
         Object.keys(entries).length ? h('section', null, h('h4', null, tr('History')), ...Object.entries(entries).filter(([, value]: any) => value.pending).map(([key, value]: any) => button(`${value.title} · ${statusText(value.status, value.receipt)}`, () => setHistory(key), busy, { key }))) : null))
   }
-  return { Decisions }
+  return { Decisions, TicketReview, ticketReviewPayload, ticketReviewStatusPayload, validTicketReviewStatus }
 }

@@ -2,6 +2,97 @@ import { sourceId, threadKey } from '../domain/ids.js'
 import { createTrigger, type Trigger } from '../domain/trigger.js'
 import type { Source, ThreadContext, TriggerSink } from './types.js'
 
+export interface SessionProjectionCut {
+  readonly asOfSeq: number
+  readonly values: Record<string, unknown>
+  readonly meta?: Readonly<Record<string, { readonly error?: boolean }>>
+  readonly error?: unknown
+}
+interface SessionObservation extends Disposable {
+  readonly header: { readonly id: string }
+  readonly cursor: number
+  readonly data: object
+}
+export interface SessionQueryHost {
+  readSession(id: string): Promise<any>
+  listSessions?(signal?: AbortSignal): Promise<readonly any[]>
+  observeSession?(id: string, options: { signal?: AbortSignal; projectionMode: 'none' }): Promise<SessionObservation>
+  inspectSession?<T>(id: string, read: (session: any) => T, signal?: AbortSignal): Promise<T>
+}
+export interface SessionProjectionHost {
+  getProjections?(subject: any, keys: readonly string[]): SessionProjectionCut
+  snapshot?(session: any, keys: readonly string[]): SessionProjectionCut
+}
+export class SessionHostError extends Error {
+  constructor(readonly code: 'session_host_list_unavailable' | 'session_host_projection_unavailable' | 'session_host_projection_inexact' | 'session_host_access_unavailable') { super(code) }
+}
+
+function exactProjection(cut: SessionProjectionCut, keys: readonly string[], cursor?: number): SessionProjectionCut {
+  if (!cut || !Number.isSafeInteger(cut.asOfSeq) || cut.asOfSeq < -1 || cursor !== undefined && cut.asOfSeq !== cursor
+    || !cut.values || typeof cut.values !== 'object' || Array.isArray(cut.values)
+    || Object.hasOwn(cut, 'error') || keys.some(key => cut.meta?.[key]?.error === true)) {
+    throw new SessionHostError('session_host_projection_inexact')
+  }
+  return cut
+}
+
+/** Host-only bounded reads: no event-log fallback, no Agent activation, and no retained leases. */
+export function createSessionHost(queryOf: () => SessionQueryHost, projectionsOf: () => SessionProjectionHost | undefined) {
+  const reader = () => {
+    const query = queryOf(), projections = projectionsOf()
+    if (typeof query.observeSession === 'function' && typeof projections?.getProjections === 'function') {
+      return { kind: 'observe' as const, observe: query.observeSession.bind(query), project: projections.getProjections.bind(projections) }
+    }
+    if (typeof query.inspectSession === 'function' && typeof projections?.snapshot === 'function') {
+      return { kind: 'inspect' as const, inspect: query.inspectSession.bind(query), project: projections.snapshot.bind(projections) }
+    }
+    return undefined
+  }
+  return {
+    canProject: () => reader() !== undefined,
+    async list(signal?: AbortSignal) {
+      const query = queryOf()
+      if (typeof query.listSessions !== 'function') throw new SessionHostError('session_host_list_unavailable')
+      signal?.throwIfAborted()
+      const rows = await query.listSessions(signal)
+      signal?.throwIfAborted()
+      if (!Array.isArray(rows)) throw new SessionHostError('session_host_list_unavailable')
+      return rows
+    },
+    async project<T>(id: string, keys: readonly string[], select: (cut: SessionProjectionCut) => T, signal?: AbortSignal): Promise<T> {
+      signal?.throwIfAborted()
+      const active = reader()
+      if (active?.kind === 'observe') {
+        // rc.5 defaults to all projections; explicitly request only the keys used below.
+        const observation = await active.observe(id, { signal, projectionMode: 'none' })
+        if (!observation || typeof observation[Symbol.dispose] !== 'function') throw new SessionHostError('session_host_projection_inexact')
+        try {
+          signal?.throwIfAborted()
+          const { data, cursor, header } = observation
+          if (header?.id !== id || !data || typeof data !== 'object' || !Number.isSafeInteger(cursor) || cursor < -1) throw new SessionHostError('session_host_projection_inexact')
+          // Live data can advance while awaiting the observation. Never use a different cut.
+          return select(exactProjection(active.project(data, keys), keys, cursor))
+        } finally { observation[Symbol.dispose]() }
+      }
+      if (active?.kind === 'inspect') {
+        const result = await active.inspect(id, session => {
+          signal?.throwIfAborted()
+          return select(exactProjection(active.project(session, keys), keys))
+        }, signal)
+        signal?.throwIfAborted()
+        return result
+      }
+      throw new SessionHostError('session_host_projection_unavailable')
+    },
+    /** Synchronous recheck against the caller's exact live Agent, never against a released lease. */
+    liveProjection(session: any, keys: readonly string[]): SessionProjectionCut {
+      const active = reader()
+      if (!active) throw new SessionHostError('session_host_projection_unavailable')
+      return exactProjection(active.project(session, keys), keys)
+    },
+  }
+}
+
 export interface SessionEventInput { readonly session: { readonly id: string }; readonly event: { readonly type: string; readonly time: number; readonly data: any } }
 export interface SessionSourcePorts {
   on(name: 'session/event', listener: (session: { id: string }, event: SessionEventInput['event']) => void): (() => void)

@@ -11,6 +11,7 @@ import { PROBE_CHECKS, PROBE_RECEIPT_SCHEMA } from '../../src/isolation/boundary
 import { ISOLATION_PROBE_VERSION, NETWORK_POLICY, SANDBOX_EXEC, profileTemplateDigest } from '../../src/isolation/seatbelt.js'
 import { sourceDigest } from '../../src/isolation/workcopy.js'
 import type { TicketBrief } from '../../src/domain/ticket.js'
+import { createWorkItemService } from '../../src/workspace/work-items.js'
 import type { Report } from '../../src/engine/report.js'
 
 const darwin = process.platform === 'darwin'
@@ -143,13 +144,13 @@ function harness(options: { verified: boolean; maxWorkers?: number; preload?: (s
 }
 
 /** Compact row seeding for a Ticket/Assignment; the state machine is exercised through the real runtime. */
-function seedTicket(store: Store, input: { routerId: string; source: string; workRoot: string; ticketId?: string; state?: 'open' | 'running'; withAssignment?: boolean; mandate?: Record<string, unknown> }) {
+function seedTicket(store: Store, input: { admittedOutput?: string; routerId: string; source: string; workRoot: string; ticketId?: string; state?: 'open' | 'running'; withAssignment?: boolean; mandate?: Record<string, unknown> }) {
   const id = input.ticketId ?? `ticket-${randomUUID()}`
   const threadKey = `session:${input.routerId}`
-  const workdir = join(input.workRoot, id)
-  const brief = briefFor(input.source)
+  const workdir = join(input.workRoot, input.admittedOutput ? `admission-${input.admittedOutput}` : id)
+  const brief = { ...briefFor(input.source), ...(input.admittedOutput ? { allowWrite: ['go-output/**'] } : {}) }
   store.repos.thread.insertOrIgnore({ key: threadKey, source: threadKey, ref_json: { source: threadKey, kind: 'session', id: input.routerId, address: {} }, created_at: Date.now(), last_at: Date.now(), seq: 0, paused: false, evaluating: null })
-  store.repos.ticket.insert({ id, thread_key: threadKey, decision_id: `decision-${id}`, title: brief.goal, state: input.state ?? 'open', mandate_json: input.mandate ?? { strength: 'explicit', policyVersion: 'fixture-policy', grantedBy: { id: 'human', source: threadKey, bot: false }, at: Date.now(), scope: input.source, via: 'addressed', rules: [] }, brief_json: brief, workdir, stopped_by_human: false, created_at: Date.now(), updated_at: Date.now(), current_assignment: null })
+  store.repos.ticket.insert({ id, thread_key: threadKey, decision_id: input.admittedOutput ? `decision:admission:${input.admittedOutput}` : `decision-${id}`, title: brief.goal, state: input.state ?? 'open', mandate_json: input.mandate ?? { strength: 'explicit', policyVersion: 'fixture-policy', grantedBy: { id: 'human', source: threadKey, bot: false }, at: Date.now(), scope: input.source, via: 'addressed', rules: [] }, brief_json: brief, workdir, stopped_by_human: false, created_at: Date.now(), updated_at: Date.now(), current_assignment: null })
   store.repos.thread_subscription.insertOrIgnore({ thread_key: threadKey, ticket_id: id })
   let assignment: Record<string, unknown> | undefined
   if (input.withAssignment) {
@@ -163,6 +164,43 @@ function seedTicket(store: Store, input: { routerId: string; source: string; wor
 async function drain(): Promise<void> { for (let i = 0; i < 12; i++) await new Promise(done => setImmediate(done)) }
 
 describe('L1/L2 production Worker boundary', () => {
+  it.skipIf(!darwin)('binds a preview to a managed admission, exact ended Assignment and current subscription', async () => {
+    const h = harness({ verified: true }); await h.runtime.ready
+    const routerId = h.runtime.diagnostics().mainSessionId!, store = h.store
+    const { epoch } = await h.runtime.panelPorts.workspace()
+    const planId = randomUUID(), ticketId = `ticket:admission:${planId}`, evaluationId = `eval:admission:${planId}`, decisionId = `decision:admission:${planId}`
+    const seeded = seedTicket(store, { routerId, source: h.source, workRoot: h.workRoot, ticketId, admittedOutput: planId })
+    const threadKey = `session:${routerId}`, brief = store.repos.ticket.get(ticketId)!.brief_json as TicketBrief
+    const plan = { version: 1, planId, fingerprint: 'bounded-fixture', command: { requestId: randomUUID(), epoch, intent: 'new-task', threadKey }, brief, evaluationId, decisionId, ticketId, workdir: seeded.workdir }
+    store.repos.kv.insert({ k: `admission-plan:v1:${planId}`, v: plan })
+    store.repos.side_effect.insert({ key: `admission:${planId}`, kind: 'workspace-admission-v1', state: 'consumed', ticket_id: ticketId, at: 1, detail: { planId } })
+    store.repos.decision.insert({ id: decisionId, eval_id: evaluationId, thread_key: threadKey, policy_version: 'p1', kind: 'accept', reason: 'approved', strength: 'explicit', ticket_id: ticketId, trigger_ids: [], at: 1 })
+    const work = createWorkItemService(store)
+    const draft = work.draft({ objective: brief.goal, title: brief.goal, target: { kind: 'agent-task', id: planId }, plan: { steps: ['inspect'] }, acceptanceCriteria: ['check'] })
+    const item = work.register(work.confirm(draft, 'execute'))!
+    expect(await h.runtime.startAssignment(ticketId)).toMatchObject({ ok: true, code: 'SA_STARTED' })
+    const assignment = store.repos.assignment.all()[0]!, worker = h.fake.agents.get(String(assignment.session_id))
+    const path = join(seeded.workdir, 'go-output', 'results.txt')
+    expect(existsSync(join(seeded.workdir, 'go-output'))).toBe(true)
+    writeFileSync(path, 'scoped proof')
+    const report = { ...validReport(), changedPaths: ['go-output/results.txt', 'src/app.ts', '../private'] }
+    expect(await h.runtime.invoke('report_result', report, { agent: worker })).toMatchObject({ ok: true, code: 'SA_REPORT_RECORDED' })
+    await drain()
+    const fields = await h.runtime.panelPorts.workItemViews({ epoch, id: item.id, action: 'detail' }) as any
+    const records = fields.artifacts.filter((a: any) => a.kind === 'managed-output')
+    expect(records).toHaveLength(1)
+    expect(records[0]).toMatchObject({ title: 'results.txt', source: { ticketId, assignmentId: assignment.id } })
+    const input = { epoch, id: item.id, ref: records[0].id }
+    const read = (args = input) => h.runtime.panelPorts.outputPreview(args)
+    expect(JSON.stringify(records)).not.toContain('scoped proof')
+    await expect(read()).resolves.toMatchObject({ type: 'text/plain', text: 'scoped proof' })
+    await expect(read({ ...input, epoch: randomUUID() })).rejects.toMatchObject({ code: 'epoch_mismatch' })
+    for (const values of [{ ref: 'output:' + '0'.repeat(32) }, { id: randomUUID() }]) await expect(read({ ...input, ...values })).rejects.toMatchObject({ code: 'artifact_unavailable' })
+    store.db.prepare('DELETE FROM thread_subscription WHERE ticket_id = ?').run(ticketId)
+    await expect(read()).rejects.toMatchObject({ code: 'artifact_unavailable' })
+    expect(store.repos.audit.all().filter(row => row.action === 'ticket.output_preview')).toHaveLength(1)
+  })
+
   it.skipIf(!darwin)('creates an independent Agent on the Ticket copy, mounts the Worker preset and pins host permissions', async () => {
     const h = harness({ verified: true })
     await h.runtime.ready
@@ -228,7 +266,7 @@ describe('L1/L2 production Worker boundary', () => {
     expect(h.store.repos.ticket.get(seed.id)).toMatchObject({ state: 'ended', outcome: 'stopped' })
   })
 
-  it.skipIf(!darwin)('runs go_bash inside the Ticket, denies escapes, rejects tools after the Assignment ends and completes through report_result', async () => {
+  it.skipIf(!darwin)('confines go_bash, denies ended Assignment tools, and requires owner review after report_result', async () => {
     const h = harness({ verified: true })
     await h.runtime.ready
     const routerId = h.runtime.diagnostics().mainSessionId!
@@ -263,7 +301,7 @@ describe('L1/L2 production Worker boundary', () => {
     // Final structured report settles the same Ticket/Assignment state machine.
     expect(await h.runtime.invoke('report_result', validReport(), { agent: worker })).toMatchObject({ ok: true, code: 'SA_REPORT_RECORDED' })
     await drain()
-    expect(h.store.repos.ticket.get(seeded.id)).toMatchObject({ state: 'ended', outcome: 'completed' })
+    expect(h.store.repos.ticket.get(seeded.id)).toMatchObject({ state: 'waiting_human', outcome: null })
     expect(h.store.repos.assignment.get(assignment.id)?.state).toBe('ended')
     expect(h.fake.disposed).toContain(String(assignment.session_id))
 

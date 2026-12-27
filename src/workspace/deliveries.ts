@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { encodeJson, type Store } from '../store/index.js'
 import { WorkspaceError } from './commands.js'
 import type { SessionTargetBinding } from './session-actions.js'
+import type { WorkItemService } from './work-items.js'
 
 export type DeliveryOperation = 'continue' | 'supplement' | 'steer' | 'stop'
 /** The only honest interruption evidence this slice accepts from the Host adapter. */
@@ -103,6 +104,8 @@ interface DeliveryStopEvidence {
 }
 export type DeliveryDispatchEvidence = DeliveryMessageEvidence | DeliveryStopEvidence
 export interface DeliveryPorts {
+  /** Optional runtime registry; observes confirmed work and grants no Host authority. */
+  workItems?: WorkItemService
   requireEpoch(epoch: string): void
   /** Must read current authorized facts. A returned binding is not an execution grant. */
   target(input: DeliveryTargetInput): Promise<{ binding: SessionTargetBinding; fence(): void }>
@@ -124,14 +127,14 @@ export interface DeliveryPorts {
    * operation. It must load the persisted Session, mount its recorded agent preset in `setup`, and
    * never create a new Session. Failures return a fixed blocked code instead of a new conversation.
    */
-  wake?(record: Readonly<DeliveryDispatchRecord>, wakeId: string): Promise<DeliveryWakeDecision>
+  wake?(record: Readonly<DeliveryDispatchRecord>, wakeId: string, requireCurrent: () => void): Promise<DeliveryWakeDecision>
   /**
    * Host-owned live control adapter, invoked once after the durable dispatch fence (and after one
    * successful wake for a cold text target). A text delivery is `accepted` only with durable target
    * evidence; a stop is `interrupted` only with observed interruption evidence; a still-cold target
    * is `blocked` without any resume; an ambiguous Host call is `dispatch_unknown`, never retried.
    */
-  dispatch?(record: Readonly<DeliveryDispatchRecord>, text: string, images: readonly DeliveryImageReference[]): Promise<DeliveryDispatchDecision>
+  dispatch?(record: Readonly<DeliveryDispatchRecord>, text: string, images: readonly DeliveryImageReference[], requireCurrent: () => void): Promise<DeliveryDispatchDecision>
   /** Read-only durable target evidence lookup by exact dispatch identity; never resends or wakes. */
   evidence?(record: Readonly<DeliveryDispatchRecord>): Promise<DeliveryDispatchEvidence | undefined>
 }
@@ -310,6 +313,38 @@ function dispatchMetadata(record: DeliveryDispatchRecord): DeliveryDispatchRecor
     seq: record.seq, at: record.at, updatedAt: record.updatedAt, state: record.state, ...(record.code ? { code: record.code } : {}) }
 }
 
+function readConfirmation(store: Store, confirmationId: string): DeliveryConfirmationRecord | undefined {
+  const row = store.repos.side_effect.get(key(confirmationId))
+  if (!row) return undefined
+  const value = row.detail
+  if (row.kind !== KIND || !recordValid(value) || value.confirmationId !== confirmationId || row.state !== `v1:${value.seq}`) fail('delivery_confirmation_record_invalid', 503)
+  const pointer = store.repos.kv.get(requestKey(value.epoch, value.requestId))?.v
+  if (!plain(pointer) || !only(pointer, ['version', 'confirmationId']) || pointer.version !== 1 || pointer.confirmationId !== confirmationId) fail('delivery_confirmation_record_invalid', 503)
+  return value
+}
+function readDispatchJournal(store: Store, confirmationId: string): DeliveryDispatchRecord | undefined {
+  if (!uuid(confirmationId)) return undefined
+  const row = store.repos.side_effect.get(dispatchKey(confirmationId))
+  if (!row) return undefined
+  const value = row.detail
+  if (row.kind !== DISPATCH_KIND || !dispatchRecordValid(value) || value.confirmationId !== confirmationId || row.state !== `v1:${value.seq}`) fail('delivery_dispatch_record_invalid', 503)
+  return value
+}
+function requireDispatchConfirmation(record: DeliveryDispatchRecord, confirmation: DeliveryConfirmationRecord): void {
+  if (record.epoch !== confirmation.epoch || record.requestId !== confirmation.requestId || record.confirmationId !== confirmation.confirmationId
+    || record.digest !== confirmation.digest || record.operation !== confirmation.operation || !sameTarget(record.target, confirmation.target)
+    || record.target.project.kind !== confirmation.target.project.kind || record.target.project.key !== confirmation.target.project.key) fail('delivery_dispatch_record_invalid', 503)
+}
+/** Read-only receipt projection. Reconciliation belongs to the original dispatch-status protocol. */
+export function deliveryWorkReceipt(store: Store, epoch: string, sessionId: string, link: unknown) {
+  if (!plain(link) || !uuid(link.confirmationId) || !uuid(link.requestId) || !uuid(link.dispatchId)) return undefined
+  const confirmation = readConfirmation(store, link.confirmationId), entry = readDispatchJournal(store, link.confirmationId)
+  if (!confirmation || confirmation.state !== 'confirmed' || !entry || entry.epoch !== epoch || entry.target.sessionId !== sessionId
+    || entry.operation === 'stop' || entry.dispatchId !== link.dispatchId || entry.requestId !== link.requestId || entry.digest !== link.digest) return undefined
+  requireDispatchConfirmation(entry, confirmation)
+  const { requestId, confirmationId, dispatchId, operation, state, code, updatedAt, target } = entry
+  return { requestId, confirmationId, dispatchId, operation, state: state === 'dispatching' ? 'dispatch_unknown' : state, code, updatedAt, project: target.project }
+}
 /**
  * Human pre-delivery confirmation, then one durable, non-replaying dispatch to the exact confirmed
  * target. A `confirmed` record has no external effect; `dispatch` performs at most one durable wake
@@ -324,15 +359,7 @@ function dispatchMetadata(record: DeliveryDispatchRecord): DeliveryDispatchRecor
 export function createDeliveries(store: Store, ports: DeliveryPorts) {
   let tail = Promise.resolve()
   const serialize = <T>(fn: () => Promise<T>) => { const next = tail.then(fn); tail = next.then(() => {}, () => {}); return next }
-  function read(confirmationId: string): DeliveryConfirmationRecord | undefined {
-    const row = store.repos.side_effect.get(key(confirmationId))
-    if (!row) return undefined
-    const value = row.detail
-    if (row.kind !== KIND || !recordValid(value) || value.confirmationId !== confirmationId || row.state !== `v1:${value.seq}`) fail('delivery_confirmation_record_invalid', 503)
-    const pointer = store.repos.kv.get(requestKey(value.epoch, value.requestId))?.v
-    if (!plain(pointer) || !only(pointer, ['version', 'confirmationId']) || pointer.version !== 1 || pointer.confirmationId !== confirmationId) fail('delivery_confirmation_record_invalid', 503)
-    return value
-  }
+  const read = (id: string) => readConfirmation(store, id)
   function pointerFor(epoch: string, requestId: string) {
     const value = store.repos.kv.get(requestKey(epoch, requestId))?.v
     if (value === undefined) return undefined
@@ -367,14 +394,7 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
       return targetStateValid(value) ? value : 'unknown'
     } catch { return 'unknown' }
   }
-  function readDispatch(confirmationId: string): DeliveryDispatchRecord | undefined {
-    if (!uuid(confirmationId)) return undefined
-    const row = store.repos.side_effect.get(dispatchKey(confirmationId))
-    if (!row) return undefined
-    const value = row.detail
-    if (row.kind !== DISPATCH_KIND || !dispatchRecordValid(value) || value.confirmationId !== confirmationId || row.state !== `v1:${value.seq}`) fail('delivery_dispatch_record_invalid', 503)
-    return value
-  }
+  const readDispatch = (id: string) => readDispatchJournal(store, id)
   function updateDispatch(record: DeliveryDispatchRecord, state: DeliveryDispatchTerminalState, patch: { code?: string; stopEvidence?: DeliveryStopEvidenceKind; wake?: DeliveryWakeEvidence } = {}): DeliveryDispatchRecord {
     const transitions: Record<DeliveryDispatchState, readonly DeliveryDispatchState[]> = {
       dispatching: ['accepted', 'interrupted', 'dispatch_unknown', 'blocked'], dispatch_unknown: ['accepted', 'interrupted'], accepted: [], interrupted: [], blocked: [],
@@ -522,7 +542,8 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
     try { ports.requireEpoch(record.epoch) } catch { return record }
     if (!plain(evidence) || !dispatchEvidenceMatches(record, evidence as DeliveryDispatchEvidence)) return record
     return store.transaction(() => {
-      const current = readDispatch(record.confirmationId)!
+      const current = readDispatch(record.confirmationId)
+      if (!current || current.dispatchId !== record.dispatchId || !dispatchEvidenceMatches(current, evidence as DeliveryDispatchEvidence)) return fail('delivery_dispatch_record_invalid', 503)
       if (current.state !== 'dispatch_unknown') return current
       return current.operation === 'stop'
         ? updateDispatch(current, 'interrupted', { stopEvidence: (evidence as DeliveryStopEvidence).stopEvidence })
@@ -530,6 +551,7 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
     })
   }
   return {
+
     async prepare(raw: DeliveryInput) {
       if (!validDeliveryInput(raw)) return fail('delivery_invalid', 400)
       const input = freeze(structuredClone(raw))
@@ -599,15 +621,14 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
         const prior = readDispatch(input.confirmationId)
         // A durable fence exists: report its honest state and never invoke the Host again.
         if (prior) {
-          if (prior.epoch !== input.epoch || prior.requestId !== confirmation.requestId || prior.digest !== confirmation.digest
-            || prior.operation !== confirmation.operation || !sameTarget(prior.target, confirmation.target)) return fail('delivery_dispatch_record_invalid', 503)
+          requireDispatchConfirmation(prior, confirmation)
           return dispatchReceipt(await reconcile(prior), confirmation)
         }
         const cut = await targetCut(input.target)
         ports.requireEpoch(input.epoch)
         const images = await imageCut(input.epoch, input.images, cut.binding)
         ports.requireEpoch(input.epoch)
-        let record: DeliveryDispatchRecord
+        let record: DeliveryDispatchRecord, created = false
         try {
           record = store.transaction(() => {
             ports.requireEpoch(input.epoch)
@@ -625,14 +646,56 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
               seq: 1, at, updatedAt: at, state: 'dispatching' }
             if (!dispatchRecordValid(value)) return fail('delivery_dispatch_record_invalid', 503)
             store.db.prepare('INSERT INTO side_effect(key,kind,ticket_id,at,state,detail) VALUES (?,?,NULL,?,?,?)').run(dispatchKey(input.confirmationId), DISPATCH_KIND, at, 'v1:1', encodeJson(value, false))
+            created = true
             return value
           })
         } catch (error) {
           if (error instanceof WorkspaceError) throw error
           return fail('delivery_target_changed')
         }
-        if (record.state !== 'dispatching') return dispatchReceipt(await reconcile(record), confirmation)
-        if (!ports.dispatch) return dispatchReceipt(updateDispatch(record, 'blocked', { code: 'delivery_adapter_unavailable' }), confirmation)
+        if (!created || record.state !== 'dispatching') return dispatchReceipt(await reconcile(record), confirmation)
+        // Only the creator of the durable fence may register or contact the Host. A crash
+        // during observation leaves that fence for reconciliation, never permission to resend.
+        const work = ports.workItems
+        let itemId: string | undefined
+        if (work && record.operation !== 'stop') {
+          try {
+            // No shared goal ID in this protocol. Match only exact confirmed objectives and
+            // attachment content within the bound project/session; never guess from the session.
+            const { sessionId, project } = record.target
+            // The dispatch store promises not to persist message text. The task index stores
+            // only an objective fingerprint and the exact dispatch identity, never a replay body.
+            const targetKey = hash([record.epoch, project.kind, project.key, input.text, input.images.map(image => image.digest)])
+            const draft = work.draft({ objective: `已确认会话目标 · ${targetKey.slice(0, 10)}`, target: { kind: 'existing-session', id: sessionId },
+              ...(project.kind === 'project' ? { projectId: project.key } : {}), targetKey })
+            itemId = work.register(work.confirm(draft, 'execute'))?.id
+            if (!itemId) throw new Error('delivery_registration_failed')
+            store.repos.kv.insert({ k: `delivery-work:v1:${record.dispatchId}`, v: { itemId, requestId: record.requestId, confirmationId: record.confirmationId, dispatchId: record.dispatchId, digest: record.digest } })
+          } catch {
+            return dispatchReceipt(updateDispatch(record, 'blocked', { code: 'delivery_registration_failed' }), confirmation)
+          }
+        }
+        // Persist the delivery outcome first. Secondary evidence cannot roll back the fence,
+        // change the Host result, or turn acceptance into execution/completion.
+        function finish(result: DeliveryDispatchRecord) {
+          if (work && itemId) {
+            try {
+              const { state, code, requestId, confirmationId, dispatchId, digest, operation } = result
+              if (state === 'blocked' || state === 'dispatch_unknown') {
+                work.execute(itemId, { state: state === 'blocked' ? 'blocked' : 'unknown', requestId, code })
+              }
+              work.recordEvidence(itemId, { receipts: [{ requestId, confirmationId, dispatchId, digest, operation, state, ...(code ? { code } : {}) }] })
+            } catch { /* The dispatch journal remains authoritative. */ }
+          }
+          return dispatchReceipt(result, confirmation)
+        }
+        if (!ports.dispatch) return finish(updateDispatch(record, 'blocked', { code: 'delivery_adapter_unavailable' }))
+        // A durable dispatch ID prevents replay; it is not a continuing execution grant.
+        // Invoke synchronously at each external effect, not just before the journal entry.
+        const stillAuthorized = () => {
+          ports.requireEpoch(record.epoch)
+          cut.fence(); images.fence()
+        }
         // Cold wake: one durable wake fence before the one resume side effect, then the exact
         // confirmed delivery. A wake failure is terminal for this confirmation and never creates
         // a new Session. A leftover wake fence is never resumed again.
@@ -650,7 +713,7 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
               })
             } catch (error) {
               if (error instanceof WorkspaceError) throw error
-              return dispatchReceipt(updateDispatch(record, 'blocked', { code: 'delivery_wake_record_invalid' }), confirmation)
+              return finish(updateDispatch(record, 'blocked', { code: 'delivery_wake_record_invalid' }))
             }
             if (wake.state !== 'waking') {
               // A wake already exists for this confirmation: only its recorded outcome is reported.
@@ -659,7 +722,7 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
                 : { state: 'dispatch_unknown', code: 'delivery_wake_unknown' }
             } else {
               let decision: unknown
-              try { decision = await ports.wake(freeze(record), wake.wakeId) } catch { decision = undefined }
+              try { decision = await ports.wake(freeze(record), wake.wakeId, stillAuthorized) } catch { decision = undefined }
               const state = plain(decision) ? decision.state : undefined
               try {
                 if (state === 'awake') {
@@ -694,11 +757,11 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
             if (current.state !== 'dispatching') return current
             return updateDispatch(current, wakeFailure!.state, { code: wakeFailure!.code })
           })
-          return dispatchReceipt(updated, confirmation)
+          return finish(updated)
         }
         // Each external side effect has its own durable fence; the delivery call is still exactly one.
         let decision: DeliveryDispatchDecision | undefined
-        try { decision = await ports.dispatch(freeze(record), input.text, images.references) } catch { /* possibly accepted: reconcile only */ }
+        try { decision = await ports.dispatch(freeze(record), input.text, images.references, stillAuthorized) } catch { /* possibly accepted: reconcile only */ }
         const stop = input.operation === 'stop'
         let state: DeliveryDispatchTerminalState
         let code: string | undefined
@@ -720,7 +783,7 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
           if (current.state !== 'dispatching') return current
           return updateDispatch(current, state, { ...(code === undefined ? {} : { code }), ...(stopEvidence === undefined ? {} : { stopEvidence }), ...(wakeEvidence === undefined ? {} : { wake: wakeEvidence }) })
         })
-        return dispatchReceipt(updated, confirmation)
+        return finish(updated)
       })
     },
     /** Startup-only reconciliation: reads exact target evidence; never resends and never wakes a cold target. */
@@ -765,14 +828,25 @@ export function createDeliveries(store: Store, ports: DeliveryPorts) {
         return receipt(record)
       })
     },
-    async status(raw: { epoch: string; confirmationId: string }) {
-      if (!plain(raw) || !only(raw, ['epoch', 'confirmationId']) || !id(raw.epoch) || !uuid(raw.confirmationId)) return fail('delivery_invalid', 400)
-      const input = { epoch: raw.epoch, confirmationId: raw.confirmationId }
+    async status(raw: { epoch: string; confirmationId: string; requestId?: string }) {
+      if (!plain(raw) || !only(raw, ['epoch', 'confirmationId', 'requestId']) || !id(raw.epoch) || !uuid(raw.confirmationId)
+        || Object.hasOwn(raw, 'requestId') && !uuid(raw.requestId)) return fail('delivery_invalid', 400)
+      const input = { epoch: raw.epoch, confirmationId: raw.confirmationId, requestId: raw.requestId }
       return serialize(async () => {
         ports.requireEpoch(input.epoch)
-        const record = read(input.confirmationId)
-        if (!record || record.epoch !== input.epoch) return fail('delivery_confirmation_not_found', 404)
-        return receipt(record)
+        const confirmation = read(input.confirmationId)
+        if (!confirmation || confirmation.epoch !== input.epoch) return fail(input.requestId ? 'delivery_dispatch_not_found' : 'delivery_confirmation_not_found', 404)
+        if (!input.requestId) return receipt(confirmation)
+        if (confirmation.requestId !== input.requestId) return fail('delivery_request_conflict')
+        // An ID-only status query may reconcile evidence for an existing fence, never create one.
+        const prior = readDispatch(input.confirmationId)
+        if (!prior) return fail('delivery_dispatch_not_found', 404)
+        if (confirmation.state !== 'confirmed') return fail('delivery_dispatch_record_invalid', 503)
+        requireDispatchConfirmation(prior, confirmation)
+        const record = await reconcile(prior)
+        ports.requireEpoch(input.epoch)
+        requireDispatchConfirmation(record, confirmation)
+        return dispatchReceipt(record, confirmation)
       })
     },
   }

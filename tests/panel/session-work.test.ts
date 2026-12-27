@@ -49,6 +49,13 @@ describe('session work owner route contract (not live authentication)', () => {
     expect(item).toEqual({ sessionId, title: 'Safe caption', excluded: true, observedAt: 2, project: {kind:'unknown',key:'unknown'} })
   })
 
+  it('exposes bounded search without caller-supplied target, scope mode or dispatch switches', async () => {
+    const port = vi.fn(async (_input: any) => ({ state:'ready',scope:'current-host',revision,defaultIncluded:true,sampledAt:5,items:[{sessionId,title:'record',excluded:false,project:{kind:'unassigned',key:'unassigned'},body:'private'}],hasMore:false }))
+    const f = fixture({ sessionWork:port }); const search = { action:'search', epoch, query:'record', revision }
+    for (const bad of [{sessionId},{view:'excluded'},{query:'  '},{query:'x'.repeat(201)},{limit:21},{wake:true},{cursor:'../x'}]) expect((await f.post({...search,...bad})).status).toBe(400)
+    expect(port).not.toHaveBeenCalled(); const reply = await f.post(search)
+    expect(reply.status).toBe(200); expect(port).toHaveBeenCalledTimes(1); expect(JSON.stringify(reply.body)).not.toContain('private')
+  })
   it('allows project catalog and exact scope changes, but does not accept caller controls or paths', async () => {
     const port = vi.fn(async (input: any) => input.action === 'projects' ? { state: 'ready', revision, total: 1, items: [{ key: sessionId, kind: 'project', name: 'Empty project', excluded: false, sessionTotal: 0, includedTotal: 0, path: '/hidden', sessionIds: ['hidden'] }] } : { projectId: sessionId, included: false, revision, stopped: false }), f = fixture({ sessionWork: port })
     const projects = await f.post({ action: 'projects', epoch })

@@ -30,7 +30,7 @@ export interface SessionWorkItem {
   exclusionReason?: 'session' | 'project' | 'membership-unknown'
   factRevision?: string
 }
-export interface SessionWorkListInput { view?: 'included' | 'excluded'; cursor?: string; limit?: number; projectKey?: string }
+export interface SessionWorkListInput { view?: 'included' | 'excluded'; cursor?: string; limit?: number; projectKey?: string; focusSession?: string }
 export interface ScopeProject { key: string; kind: SessionWorkProject['kind']; name?: string; excluded: boolean; sessionTotal: number; includedTotal: number }
 export interface ScopeProjectList { state: 'ready' | 'partial'; revision: string; sampledAt: number; items: ScopeProject[]; total: number; hasMore: boolean; next?: string }
 export interface SessionWorkList {
@@ -42,6 +42,11 @@ export interface SessionWorkList {
 type Roster = { at: number; revision: string; ownedKey: string; projects: Record<string, SessionWorkProject>; catalog: ScopeProject[]; projectRevision: string; ordinary: string[]; included: string[]; excluded: string[]; internal: string[]; partial: boolean }
 const TTL = 15_000, FALLBACK = '未提供会话标题'
 const idValid = (value: unknown): value is string => typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:@/-]{0,199}$/.test(value) && !value.includes('://')
+// A link may point past the first page. Reorder the already-authorized list; never add a requested ID.
+function prioritize<T>(visible: readonly T[], match: (row: T) => boolean): readonly T[] {
+  const index = visible.findIndex(match)
+  return index > 0 ? [visible[index]!, ...visible.slice(0, index), ...visible.slice(index + 1)] : visible
+}
 const projectKeyValid = (value: unknown): value is string => value === 'unassigned' || value === 'unknown' || typeof value === 'string' && value.startsWith('project:') && idValid(value.slice(8))
 const object = (value: unknown): Record<string, any> | undefined => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : undefined
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
@@ -101,23 +106,63 @@ export class SessionWorkSource implements Source {
       return { sessionId, included, revision: this.makeRosterFromMembership(current).revision }
     })())
   }
-  listScopeProjects(input: { cursor?: string; limit?: number } = {}): Promise<ScopeProjectList> {
+  /** Read-only owner search. Scan one bounded window of the authorized projection, not raw logs. */
+  search(input: { query: string; cursor?: string; limit?: number; revision?: string }) {
+    const { query, cursor, limit = 20, revision } = input
+    if (typeof query !== 'string' || !query.trim() || query.length > 200 || query.includes('\0') || !Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw new WorkspaceError('invalid_input', 400)
+    return this.track((async () => {
+      const roster = await this.getRoster(true), generation = this.generation
+      if (revision !== undefined && revision !== roster.revision) return resync()
+      const needle = query.normalize('NFC').trim().toLowerCase(), queryKey = hash(needle)
+      const matches = (value?: string) => value?.normalize('NFC').toLowerCase().includes(needle)
+      const projects = roster.catalog.filter(row => row.kind === 'project' && !row.excluded && matches(row.name))
+      const sessions = roster.included.filter(id => !this.exclusion(id, roster.projects) && this.access(id))
+      const total = projects.length + sessions.length
+      let offset = 0
+      if (cursor !== undefined) {
+        try {
+          if (typeof cursor !== 'string' || !/^[a-zA-Z0-9_-]{1,512}$/.test(cursor)) return resync()
+          const key: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))
+          if (!Array.isArray(key) || key.length !== 5 || key[0] !== roster.revision || key[1] !== 'directory' || key[2] !== queryKey || key[3] !== limit || !Number.isSafeInteger(key[4]) || key[4] <= 0 || key[4] % limit || key[4] >= total) return resync()
+          offset = key[4]
+        } catch { return resync() }
+      }
+      const end = Math.min(offset + limit, total)
+      const ids = sessions.slice(Math.max(0, offset - projects.length), Math.max(0, end - projects.length))
+      const rows = await Promise.all(ids.map(id => this.project(id, generation)))
+      // Membership or authority can change while projections are in flight. Do not retain even project names.
+      if (!this.available() || generation !== this.generation || this.makeRosterFromMembership(roster).revision !== roster.revision
+        || hash(this.readProjects(roster.ordinary)) !== roster.projectRevision || roster.ownedKey !== hash([...this.ports.ownedSessionIds()].sort())
+        || roster.ordinary.some(id => !this.access(id))) return resync()
+      const items: (ScopeProject | Pick<SessionWorkItem, 'sessionId' | 'title' | 'project' | 'excluded'>)[] = projects.slice(offset, end)
+      for (const row of rows) {
+        if (row.evidence === 'unavailable' || row.excluded || ![row.title, row.objective].some(matches)) continue
+        items.push({ sessionId: row.sessionId, title: row.title, project: roster.projects[row.sessionId]!, excluded: false })
+      }
+      const partial = roster.partial || rows.some(row => row.evidence === 'unavailable')
+      return { state: partial ? 'partial' as const : 'ready' as const, scope: 'current-host' as const, defaultIncluded: true,
+        sampledAt: roster.at, revision: roster.revision, items, hasMore: end < total,
+        ...(end < total ? { next: Buffer.from(JSON.stringify([roster.revision, 'directory', queryKey, limit, end])).toString('base64url') } : {}) }
+    })())
+  }
+  listScopeProjects(input: { cursor?: string; limit?: number; focusProject?: string } = {}): Promise<ScopeProjectList> {
     return this.track((async () => {
       const roster = await this.getRoster(true), generation = this.generation, limit = input.limit ?? 20
-      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20) throw new WorkspaceError('session_work_invalid_page', 400)
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 20 || input.focusProject !== undefined && !projectKeyValid(input.focusProject)) throw new WorkspaceError('session_work_invalid_page', 400)
       let offset = 0
       if (input.cursor !== undefined) {
         try {
           if (!/^[A-Za-z0-9_-]{1,1024}$/.test(input.cursor)) return resync()
           const cursor = JSON.parse(Buffer.from(input.cursor, 'base64url').toString('utf8'))
-          if (!Array.isArray(cursor) || cursor.length !== 4 || cursor[0] !== roster.revision || cursor[1] !== 'projects' || cursor[3] !== limit || !Number.isSafeInteger(cursor[2]) || cursor[2] <= 0 || cursor[2] % limit !== 0) return resync()
+          if (!Array.isArray(cursor) || cursor.length !== 5 || cursor[4] !== (input.focusProject ?? null) || cursor[0] !== roster.revision || cursor[1] !== 'projects' || cursor[3] !== limit || !Number.isSafeInteger(cursor[2]) || cursor[2] <= 0 || cursor[2] % limit !== 0) return resync()
           offset = cursor[2]
         } catch { return resync() }
       }
       if (!this.available() || generation !== this.generation || offset > roster.catalog.length || this.makeRosterFromMembership(roster).revision !== roster.revision || hash(this.readProjects(roster.ordinary)) !== roster.projectRevision || roster.ownedKey !== hash([...this.ports.ownedSessionIds()].sort()) || roster.ordinary.some(id => !this.access(id))) return resync()
-      const items = roster.catalog.slice(offset, offset + limit), hasMore = offset + limit < roster.catalog.length
+      const catalog = input.focusProject ? prioritize(roster.catalog, row => (row.kind === 'project' ? `project:${row.key}` : row.kind) === input.focusProject) : roster.catalog
+      const items = catalog.slice(offset, offset + limit), hasMore = offset + limit < roster.catalog.length
       return { state: roster.partial ? 'partial' : 'ready', revision: roster.revision, sampledAt: roster.at, items, total: roster.catalog.length, hasMore,
-        ...(hasMore ? { next: Buffer.from(JSON.stringify([roster.revision, 'projects', offset + limit, limit])).toString('base64url') } : {}) }
+        ...(hasMore ? { next: Buffer.from(JSON.stringify([roster.revision, 'projects', offset + limit, limit, input.focusProject ?? null])).toString('base64url') } : {}) }
     })())
   }
   setProjectIncluded(projectId: string, included: boolean, input: { revision: string }): Promise<{ projectId: string; included: boolean; revision: string; stopped: false }> {
@@ -213,6 +258,20 @@ export class SessionWorkSource implements Source {
     const roster = this.roster
     if (!roster) return false
     return roster.included.includes(sessionId) && this.access(sessionId) && !this.exclusion(sessionId, this.readProjects(roster.ordinary).projects)
+  }
+  /** Batch metadata only. A move, exclusion, loss of access or roster drift hides delivery history. */
+  async taskMembership(sessionIds: readonly string[]): Promise<Map<string, SessionWorkProject>> {
+    const allowed = new Map<string, SessionWorkProject>()
+    if (!sessionIds.length || !this.available()) return allowed
+    const roster = await this.getRoster(true)
+    if (!this.available() || roster.revision !== this.makeRosterFromMembership(roster).revision || hash(this.readProjects(roster.ordinary)) !== roster.projectRevision
+      || roster.ownedKey !== hash([...this.ports.ownedSessionIds()].sort())) return allowed
+    const included = new Set(roster.included)
+    for (const id of sessionIds) {
+      const project = roster.projects[id]
+      if (project && included.has(id) && this.access(id) && !this.exclusion(id, roster.projects)) allowed.set(id, project)
+    }
+    return allowed
   }
   private access(id: string) { try { return this.ports.canAccess(id) === true } catch { return false } }
   private runtime(id: string): SessionWorkItem['runtime'] {
@@ -330,7 +389,7 @@ export class SessionWorkSource implements Source {
   }
   private async page(input: SessionWorkListInput): Promise<SessionWorkList> {
     const sampledAt = Date.now(), view = input.view ?? 'included', limit = input.limit ?? 20
-    if (!['included', 'excluded'].includes(view) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20 || input.projectKey !== undefined && !projectKeyValid(input.projectKey)) throw new WorkspaceError('session_work_invalid_page', 400)
+    if (!['included', 'excluded'].includes(view) || !Number.isSafeInteger(limit) || limit < 1 || limit > 20 || input.projectKey !== undefined && !projectKeyValid(input.projectKey) || input.focusSession !== undefined && (!idValid(input.focusSession) || view !== 'included' || !input.projectKey)) throw new WorkspaceError('session_work_invalid_page', 400)
     try {
       const roster = await this.getRoster(), generation = this.generation
       let offset = 0
@@ -338,13 +397,14 @@ export class SessionWorkSource implements Source {
         try {
           if (typeof input.cursor !== 'string' || input.cursor.length > 512 || !/^[A-Za-z0-9_-]+$/.test(input.cursor)) return resync()
           const cursor: unknown = JSON.parse(Buffer.from(input.cursor, 'base64url').toString('utf8'))
-          if (!Array.isArray(cursor) || cursor.length !== 5 || cursor[0] !== roster.revision || cursor[1] !== view || cursor[3] !== limit || cursor[4] !== (input.projectKey ?? null) || !Number.isSafeInteger(cursor[2]) || cursor[2] <= 0 || cursor[2] % limit !== 0) return resync()
+          if (!Array.isArray(cursor) || cursor.length !== 6 || cursor[5] !== (input.focusSession ?? null) || cursor[0] !== roster.revision || cursor[1] !== view || cursor[3] !== limit || cursor[4] !== (input.projectKey ?? null) || !Number.isSafeInteger(cursor[2]) || cursor[2] <= 0 || cursor[2] % limit !== 0) return resync()
           offset = cursor[2]
         } catch { return resync() }
       }
       const projectKey = (project: SessionWorkProject | undefined) => project?.kind === 'project' ? `project:${project.key}` : project?.kind
       if (input.projectKey !== undefined && !roster.catalog.some(row => (row.kind === 'project' ? `project:${row.key}` : row.kind) === input.projectKey)) return resync()
-      const ids = roster[view].filter(id => input.projectKey === undefined || projectKey(roster.projects[id]) === input.projectKey)
+      const visible = roster[view].filter(id => input.projectKey === undefined || projectKey(roster.projects[id]) === input.projectKey)
+      const ids = input.focusSession ? prioritize(visible, id => id === input.focusSession) : visible
       if (offset > ids.length) return resync()
       const pageIds = ids.slice(offset, offset + limit)
       const observed = await Promise.all(pageIds.map(id => {
@@ -357,7 +417,7 @@ export class SessionWorkSource implements Source {
       const partial = roster.partial || items.some(item => item.evidence === 'unavailable')
       return { state: partial ? 'partial' : 'ready', sampledAt, scope: 'current-host', defaultIncluded: true,
         total: ids.length, excludedTotal: roster.excluded.length, internalTotal: roster.internal.length, items, hasMore,
-        revision: roster.revision, ...(hasMore ? { next: Buffer.from(JSON.stringify([roster.revision, view, offset + limit, limit, input.projectKey ?? null])).toString('base64url') } : {}),
+        revision: roster.revision, ...(hasMore ? { next: Buffer.from(JSON.stringify([roster.revision, view, offset + limit, limit, input.projectKey ?? null, input.focusSession ?? null])).toString('base64url') } : {}),
         ...(partial ? { error: 'session_work_partial' as const } : {}) }
     } catch (error) {
       if (error instanceof WorkspaceError) throw error
